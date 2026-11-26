@@ -1211,10 +1211,15 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
                     o.flush();
                 }
             } catch (Exception e) {
-                Log.w(TAG, "writer stopped: " + e.getMessage());
+                // 写线程死了 = 笔事件和延迟回执同时静默失效（画面还正常，
+                // 所以看起来「一切正常」）。这里必须把异常类型打出来，
+                // 否则下次又只能靠猜。
+                Log.w(TAG, "writer stopped: " + e.getClass().getSimpleName()
+                        + ": " + e.getMessage());
             }
         }, "penpad-writer");
         writerThread.start();
+        Log.i(TAG, "writer started");
     }
 
     private void stopWriter() {
@@ -1224,9 +1229,34 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         }
     }
 
+    private int sentCount = 0;
+
+    /**
+     * 写线程的存活检查。
+     *
+     * 为什么非要有：写线程一死，笔事件和延迟回执会同时静默失效——画面照常在跑，
+     * 用户和日志都看不出问题，只有「笔没反应、延迟数字不动」。上一次就是这么
+     * 丢了一段会话（回执停在 84 帧）。死了就当场重启一个，别等用户重启 App。
+     */
+    private void ensureWriter() {
+        Thread t = writerThread;
+        if (t != null && t.isAlive()) return;
+        Log.w(TAG, "writer not alive, restarting");
+        try { startWriter(); } catch (Exception e) {
+            Log.w(TAG, "writer restart failed: " + e.getMessage());
+        }
+    }
+
     private void sendInput(int type, float x, float y, float p,
                            float tx, float ty, int buttons) {
-        if (out == null) return;
+        ensureWriter();
+        if (out == null) {
+            Log.w(TAG, "sendInput dropped: out==null");
+            return;
+        }
+        if ((++sentCount % 200) == 0) {
+            Log.i(TAG, "sendInput n=" + sentCount);
+        }
 
         // move 在源头限速到 ~62.5Hz（16ms 一个）。
         //
@@ -1294,8 +1324,16 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
      * 绝不为了报延迟挤掉一个 down/up —— 数字是给别人看的，笔迹是给用户用的。
      */
     private void sendLatencyReport(long ptsMs) {
-        if (out == null) return;
-        if (outbox.size() > MAX_OUTBOX) return;
+        ensureWriter();
+        if (out == null) {
+            Log.w(TAG, "lat report dropped: out==null");
+            return;
+        }
+        if (outbox.size() > MAX_OUTBOX) {
+            Log.w(TAG, "lat report dropped: outbox=" + outbox.size());
+            return;
+        }
+
         byte[] b = new byte[25];
         b[0] = (byte) 10;
         putInt(b, 21, (int) ptsMs);

@@ -907,7 +907,12 @@ class Server:
                 hdr = struct.pack(">IqB3x", len(au), pts_ns, flags)
                 # 记下这一帧的发送时刻（延迟回执要靠它对账）。
                 # 放在 sendall 之前：sendall 堵住的时间也算进延迟里，那是真延迟。
-                self.sent_at[pts_ns] = time.time_ns()
+                #
+                # 键用「毫秒」（pts_ns // 1e6），因为回执里只有整数毫秒：
+                # pts 是 16.666ms 的步长，用纳秒当键的话 15316.666ms 会被回执
+                # 截成 15316 —— 永远差 0.6ms 对不上，回执全被丢掉，
+                # 于是「[lat] 数字停在 84 帧不动、消息却一直在收」。
+                self.sent_at[pts_ns // 1_000_000] = time.time_ns()
                 # 一次 sendall 而不是两次：少一次系统调用，少一个 flush 边界。
                 conn.sendall(hdr + au)
                 pts_ns += step_ns
@@ -971,15 +976,15 @@ class Server:
         回执那 25 字节走的一趟 USB（约 0.5ms）。
         """
         self.lat_total += 1
-        pts_ns = pts_ms * 1_000_000
-        sent = self.sent_at.get(pts_ns)
+        # sent_at 是按毫秒记的（见发送循环），回执也是毫秒，直接对。
+        sent = self.sent_at.get(pts_ms)
         if sent is None:
             # 回执来了、发送记录却没了。两种可能，必须分开：
             #   a) 这一帧晚了超过 5 秒，旧记录被清掉了 —— 真积压
             #   b) 刚重同步过，这是上一条时间线的回执 —— 不算，否则会
             #      「重同步 → 旧回执 → 又重同步」自己踢自己
             # 用「比现存最老的发送记录还老」来区分。
-            if self.sent_at and pts_ns < min(self.sent_at):
+            if self.sent_at and pts_ms < min(self.sent_at):
                 self._lag_strike(9999.0)
             return
         ms = (time.time_ns() - sent) / 1e6
@@ -989,7 +994,7 @@ class Server:
         # 窗口给到 5 秒 + 1024 条：100fps 下 1 秒窗口会把「晚了 0.6 秒」的
         # 回执提前清掉，等于对积压视而不见。
         if len(self.sent_at) > 1024:
-            cut = pts_ns - 5_000_000_000
+            cut = pts_ms - 5000          # 只留最近 5 秒（键是毫秒）
             for k in [k for k in self.sent_at if k < cut]:
                 del self.sent_at[k]
 
@@ -1044,7 +1049,8 @@ class Server:
         if kind != "move":
             n = getattr(self, "_seq", 0) + 1
             self._seq = n
-            print("[pen] #%d %s (%.3f, %.3f) p=%.2f" % (n, kind, x, y, p),
+            print("[%s] [pen] #%d %s (%.3f, %.3f) p=%.2f"
+                  % (time.strftime("%H:%M:%S"), n, kind, x, y, p),
                   flush=True)
 
         self._trace_pen(kind, x, y, p)
@@ -1515,10 +1521,10 @@ def main():
                 #   「跳过move」是上游没限住、本地主动合并掉的，正常不算病；
                 #   「少注入」是真丢了（连 down/up 都可能），必须为 0。
                 print("[%s] [enc] %.1f fps, %.0f KB/s | 队列 %d 帧 / 停留 %.0f ms"
-                      " / 节流 %.0f ms | 笔: 收到 %d 成功 %d 失败 %d%s%s"
+                      " / 节流 %.0f ms | 回执 %d | 笔: 收到 %d 成功 %d 失败 %d%s%s"
                       % (time.strftime("%H:%M:%S"), fps, kbps,
                          len(cap.frame_q), srv.q_dwell, srv.take_pace_ms(),
-                         drecv, dok, dfail, extra, detail),
+                         srv.lat_total, drecv, dok, dfail, extra, detail),
                       flush=True)
             else:
                 print("[enc] %.1f fps, %.0f KB/s | 队列 %d 帧 / 停留 %.0f ms"
