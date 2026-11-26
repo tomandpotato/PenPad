@@ -1079,6 +1079,8 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         Log.i(TAG, "SPS=" + spsLen + " PPS=" + ppsLen);
 
         Surface target = awaitSurface();
+        // 上一会话的解码器可能还有迟到回调：先换代，再清队列。
+        codecGeneration++;
         freeInputs.clear();
         outbox.clear();
         timelineAnchored = false;   // 新会话的 pts 从 0 重来，时间线要重锚
@@ -1331,6 +1333,9 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
      */
     private MediaCodec rebuildCodec(MediaCodec old, int width, int height, int fps,
                                     Surface target, byte[] sps, byte[] pps) throws IOException {
+        // 先把代际号作废，再动旧实例：释放的瞬间它可能还会吐出最后一两个
+        // 回调，那时代际号还没变，会让旧的输入 buffer index 混进新实例。
+        codecGeneration++;
         // 输入 buffer 队列属于旧实例，必须清空——新实例的 index 是另一套，
         // 混着用会直接死锁在「等一个永远不会返回的输入 buffer」上。
         freeInputs.clear();
