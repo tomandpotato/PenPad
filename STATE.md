@@ -16,6 +16,9 @@
 - **抓屏调研结论**：抓屏层无延迟可回收（OBS 源码 + Magpie/Sunshine 文档），详见 `WORK-REPORT-2026-11-19.md`
 - **AUD 10ms 未做**：需重建 ffmpeg（slim 无 nut muxer）+ 写 NUT 解复用，2~3 天
 - ⚠️ 工作区仍是 preslim 回滚态，缺 `-flush_packets 1 -avioflags direct` / `-tune ull` / `-surfaces 1`
+- **帧堆积（延迟被焊死到 2.8 秒）已修**：发送端按 pts 卡节奏 + 回执积压哨兵 + 平板侧
+  「帧到得太密」检测；`BACKLOG_MAX` 3 → 0。实测同样的全屏闪屏压力下延迟 21~36ms 不动
+- `kill_penpad.ps1` 加了按端口兜底（CIM 被权限挡住时以前会「没有旧实例」却还占着 8767）
 
 ---
 
@@ -105,6 +108,7 @@
 | 11-17 | GUI 未响应 | `setup_tunnel` 线程里直接写 Tk 控件；改 `_post()` 排队 |
 | 11-18 | 延迟 0.45 秒 | 抓屏队列积压；`BACKLOG_MAX=3` 反压 + `releaseOutputBuffer(true)` |
 | 11-18 | 「停一会儿再动，第一下特别拖」 | AVIO 攒 32KB 才写；`-flush_packets 1 -avioflags direct` |
+| 11-19 | **帧堆积：延迟突然涨到 2.8 秒、重启 App 才回 21ms** | 出站方向（adb reverse + 手机 socket）是内核缓冲，**没有反压**；编码端一突发（实测 322fps）多出来的帧全塞进去。修法：发送端按 pts 卡节奏（`SEND_LAG_MAX_MS`）、回执连续 3 次超 600ms 就丢到下一个 IDR、平板侧按「帧到达间隔 < 标称 35% 连续 30 帧」判积压；`BACKLOG_MAX` 3→0 让反压落到 ddagrab 而不是本地队列 |
 | 11-18 | **跑错包**：一直跑 `dist_new`（00:45 打包），缺 00:59 才加的 3 个参数 | 改用源码直跑 / `dist_v3`。判定方法：日志 `[ffmpeg]` 那行必须同时有 `-rc cbr_ld_hq`、`-flush_packets 1`、`-avioflags direct` |
 | 11-18 | 从 DSH 受限 shell 起的进程笔注入 err=5 | 换 danger-full-access 后正常；日志出现 `[inject] PT_PEN 就绪` 即真可用 |
 

@@ -50,13 +50,37 @@ KEYINT = 120
 # 现在改成硬反压：队列超过 BACKLOG_MAX，读取线程就停一下，让 ffmpeg 堵在
 # 管道上。ddagrab 拿不到消费者就会丢旧帧、只留最新画面——画面是跳了一下，
 # 但时钟跟得上手，这正是我们要的。
-BACKLOG_MAX = 3
+#
+# 2026-11-19：3 → 0。发送端现在按 pts 卡节奏（见 SEND_LAG_MAX_MS 那段），
+# 编码端只要比 100fps 快一点点，多出来的帧就只能停在本地队列里等——3 帧
+# = 40ms 的常驻延迟（实测 停留 40~47ms）。队列留一帧当缓冲就够了：
+# 再慢就直接把管道堵死，让 ddagrab 去丢抓屏帧，而不是在这儿排成队。
+BACKLOG_MAX = 0
+# ---- 发送端节奏控制（2026-11-19）----
+# 本地队列管得住「抓屏→编码」，管不住「编码→平板」：出站方向是
+# adb reverse + 手机 socket，两头都是内核缓冲，**没有反压**。
+# 编码端一突发（实测桌面剧变时 ddagrab 吐过 322fps，而 ddagrab 的
+# framerate 参数并不封顶），多出来的帧就全塞进那段缓冲里，只进不出。
+# 结果就是本地 队列 0 帧、平板却落后 2.8 秒，非重启 App 不下来。
+#
+# 所以发出去的节奏必须由发送端自己卡：按 pts 的时间线均匀发，
+# 比时间线快就等。这样「编码端太能出帧」会被管道反压成 ddagrab 丢帧，
+# 而不是变成下游的积压。
+#
+# 万一下游还是堆起来了（手机卡一下、App 被切后台），靠回执兜：
+# 连续几次端到端都超过 SEND_LAG_MAX_MS，就丢非关键帧等下一个 IDR。
+SEND_LAG_MAX_MS = 600.0
+SEND_LAG_STRIKES = 3
 # ---- 抓屏自动恢复 ----
 # 有客户端在看的时候，超过这么久没新帧就当抓屏死了。
 # 在 Windows 里「重新排列显示器」会让 DXGI 的 Output Duplication 失效
 # （Access Lost），ffmpeg 的 ddagrab 接不住——最常见的结果是整个 ffmpeg
 # 直接退出，而 TCP 连接还好好的，平板就冻在最后一帧上，看着像程序卡死。
 STALL_SECONDS = 4.0
+# 静止桌面本来就不吐新帧（ddagrab 只在新画面时给帧）。以前超过 STALL_SECONDS
+# 就重抓，结果用户盯着不动的桌面看几秒，客户端就被踢下来重连。
+# 真正的「卡死」交给 STALL_HARD_SECONDS 和「有输入却没画面」两条线兜。
+STALL_HARD_SECONDS = 30.0
 # 两次重抓之间至少隔这么久，别在屏被禁用/锁屏时疯狂重启。
 RESTART_MIN_GAP = 3.0
 # 流尺寸。现在跟着「抓的那块屏」走，main() 里会被真实分辨率覆盖：
@@ -93,12 +117,18 @@ PEN_MAP_TO_TARGET = True
 # 发货包里只放 slim 那份。GPL 版那条路在打包版（frozen）里被掐掉了：
 # 哪天 slim 丢了，程序宁可报错，也不许静默退到 GPL 二进制——
 # 那会变成"卖的是违反 GPL 的货"，这条坑记在 NEXT.md 里。
+_FFMPEG_SLIM = os.path.join(HERE, "vendor", "ffmpeg-slim", "ffmpeg.exe")
 _FFMPEG_LGPL = os.path.join(HERE, "vendor", "ffmpeg-lgpl", "ffmpeg.exe")
 _FFMPEG_GPL = os.path.join(
     HERE, "vendor", "imageio_ffmpeg", "binaries",
     "ffmpeg-win-x86_64-v9.0.2.exe",
 )
-FFMPEG = _FFMPEG_LGPL if os.path.isfile(_FFMPEG_LGPL) else _FFMPEG_GPL
+# 源码运行时优先 slim：低延迟参数里的 -rc cbr_ld_hq 是 NVENC SDK 12.2+
+# 才有的模式，BtbN 全量版虽然新，但没编进这个 rc 枚举，会在探测阶段就
+# 报 "Unable to parse rc option value cbr_ld_hq"。以前这里优先 lgpl，
+# 结果开发机上源码启动全军覆没；发货包只有 slim，所以这个坑只在源码跑时现。
+FFMPEG = (_FFMPEG_SLIM if os.path.isfile(_FFMPEG_SLIM) else
+          _FFMPEG_LGPL if os.path.isfile(_FFMPEG_LGPL) else _FFMPEG_GPL)
 CREATE_NO_WINDOW = 0x08000000
 
 # 命令行 --encoder nvenc|amf|qsv|mf-hw|mf-sw 可以强制指定，跳过探测。
@@ -550,9 +580,11 @@ class Capture:
             proc = self.proc
             if proc is not None and proc.poll() is not None:
                 reason = "ffmpeg 退出了（返回码 %s）" % proc.returncode
-            elif now - self.last_frame_ts > STALL_SECONDS:
+            elif now - self.last_frame_ts > STALL_HARD_SECONDS:
                 reason = "%.1f 秒没有新帧" % (now - self.last_frame_ts)
             else:
+                # 静止桌面：ddagrab 不给新帧是正常的，别重启、别踢客户端。
+                # 画面冻住但真有输入进来时，_dispatch 会直接调 _recover。
                 continue
             # 间隔由 _recover 自己在锁里判断，这里不用重复
             self._recover(reason)
@@ -702,6 +734,12 @@ class Server:
         self.q_dwell = 0.0
         self.lat_total = 0                   # 累计收到多少条回执
         self.lat_last = 0                    # 上一次打印时已统计的样本数
+        # 积压哨兵：端到端连续偏高就是下游堆起来了，发送循环要重同步。
+        self.lag_strikes = 0
+        self.force_resync = False
+        # 发送端为了卡节奏睡了多久（毫秒）。>0 说明编码端比平板能吃的快，
+        # 正被限速——这是好事，说明限速在工作，不是病。
+        self.pace_ms = 0.0
         self.token = load_token()
         self.trusted = rndis_subnets()
         if self.trusted:
@@ -808,6 +846,8 @@ class Server:
         step_ns = int(1e9 / FPS)
         pts_ns = 0
         started = False
+        # 节奏控制的零点：第一帧发出去的时刻。pts 是相对于它的时间线。
+        t0 = None
         # 抓屏换了（重抓/换分辨率）就断开这个客户端，让平板拿新参数重连
         epoch = self.cap.epoch
 
@@ -821,18 +861,45 @@ class Server:
                     continue
                 au, key, enq = item
                 self.q_dwell = max(0.0, (time.time() - enq) * 1000.0)
+                # 回执哨兵说下游已经堆起来了：从下一个 IDR 重新起算。
+                if self.force_resync:
+                    self.force_resync = False
+                    self.cap.resync = True
+                    print("[tcp] 端到端持续偏高，丢到下一个关键帧", flush=True)
                 # 积压后被要求重新同步：丢掉非关键帧，等下一个 IDR
                 if self.cap.resync:
                     if not key:
                         continue
                     self.cap.resync = False
                     pts_ns = 0
+                    t0 = None        # 时间线跟着这个 IDR 重新锚，别拿旧零点算
                     self.sent_at.clear()
                 # 新连接必须从关键帧开始：没有参考帧的 P 帧一定花屏
                 if not started:
                     if not key:
                         continue
                     started = True
+                # ---- 节奏控制 ----
+                # pts 就是「这一帧该在什么时候送到平板」。
+                # 早于时间线就睡到点再发——多出来的帧留在 ffmpeg 的管道里，
+                # 让它去堵 ddagrab（丢的是抓屏帧，不是码流里的 P 帧，不会花屏）。
+                # 绝不能像以前那样一路 sendall 塞进 adb/手机 那段没有反压的缓冲，
+                # 那里攒下来的每一帧都是纯粹的延迟。
+                if t0 is None:
+                    t0 = time.monotonic()
+                ahead = (t0 + pts_ns / 1e9) - time.monotonic()
+                if ahead > 0.0005:
+                    if ahead > 0.5:
+                        # 时间线被重置过 / 时钟跳了：重锚到当下，别睡出个黑洞
+                        t0 = time.monotonic()
+                    else:
+                        time.sleep(ahead)
+                        self.pace_ms += ahead * 1000.0
+                elif ahead < -0.030:
+                    # 比时间线慢了（编码端本来就慢于 FPS）：重锚，把这点落后
+                    # 直接抹掉。不抹的话会攒成「追帧额度」，等编码端一突发就
+                    # 连着几帧全速发出去——那正是我们要杜绝的下游积压。
+                    t0 = time.monotonic() - pts_ns / 1e9
                 flags = 1 if key else 0
                 hdr = struct.pack(">IqB3x", len(au), pts_ns, flags)
                 # 记下这一帧的发送时刻（延迟回执要靠它对账）。
@@ -900,17 +967,51 @@ class Server:
         减掉自己记的发送时刻——全程只有一台机器的时钟，误差只剩平板
         回执那 25 字节走的一趟 USB（约 0.5ms）。
         """
+        self.lat_total += 1
         pts_ns = pts_ms * 1_000_000
         sent = self.sent_at.get(pts_ns)
         if sent is None:
+            # 回执来了、发送记录却没了。两种可能，必须分开：
+            #   a) 这一帧晚了超过 5 秒，旧记录被清掉了 —— 真积压
+            #   b) 刚重同步过，这是上一条时间线的回执 —— 不算，否则会
+            #      「重同步 → 旧回执 → 又重同步」自己踢自己
+            # 用「比现存最老的发送记录还老」来区分。
+            if self.sent_at and pts_ns < min(self.sent_at):
+                self._lag_strike(9999.0)
             return
-        self.lat_samples.append((time.time_ns() - sent) / 1e6)
-        self.lat_total += 1
-        # 清掉比这一帧更老的发送记录：会话开久了也不会一直涨
-        if len(self.sent_at) > 64:
-            cut = pts_ns - 1_000_000_000
+        ms = (time.time_ns() - sent) / 1e6
+        self.lat_samples.append(ms)
+        self._lag_strike(ms)
+        # 清掉比这一帧更老的发送记录：会话开久了也不会一直涨。
+        # 窗口给到 5 秒 + 1024 条：100fps 下 1 秒窗口会把「晚了 0.6 秒」的
+        # 回执提前清掉，等于对积压视而不见。
+        if len(self.sent_at) > 1024:
+            cut = pts_ns - 5_000_000_000
             for k in [k for k in self.sent_at if k < cut]:
                 del self.sent_at[k]
+
+    def _lag_strike(self, ms):
+        """积压哨兵：端到端连续偏高 → 下游缓冲堆起来了，让发送循环重同步。
+
+        单次抖动（解码器重排、GC、系统抢一下 CPU）不冤枉人，
+        所以要求连续 SEND_LAG_STRIKES 次都超阈值才动手。
+        """
+        if ms > SEND_LAG_MAX_MS:
+            self.lag_strikes += 1
+            if self.lag_strikes >= SEND_LAG_STRIKES:
+                self.lag_strikes = 0
+                self.force_resync = True
+        else:
+            self.lag_strikes = 0
+
+    def take_pace_ms(self):
+        """取走「发送端为了卡节奏睡了多久」，读完归零。
+
+        这个数就是「编码端比平板能吃的快多少」的度量：
+        ≈0 说明两边一样快；接近 2000 说明编码端被限速了一倍。
+        """
+        ms, self.pace_ms = self.pace_ms, 0.0
+        return ms
 
     def _dispatch(self, msg):
         t = msg[0]
@@ -922,6 +1023,12 @@ class Server:
         if t == 10:
             self._latency_report(buttons)
             return
+
+        # 手上有输入、画面却冻着 → DXGI duplication 卡住了（Access Lost 后
+        # ddagrab 不会自愈）。静止桌面不会触发看门狗，所以在这里补一刀。
+        if self.cap.has_client and time.time() - self.cap.last_frame_ts > 2.0:
+            self.cap._recover("有输入但画面 %.1f 秒没动"
+                              % (time.time() - self.cap.last_frame_ts))
 
         self.recv_count += 1
         kind = {1: "down", 2: "move", 3: "up", 4: "cancel"}.get(t)
@@ -1347,15 +1454,17 @@ def main():
                 # 加时间戳：日志是追加模式，不分时间的话分不清哪次测试是哪次。
                 #   「跳过move」是上游没限住、本地主动合并掉的，正常不算病；
                 #   「少注入」是真丢了（连 down/up 都可能），必须为 0。
-                print("[%s] [enc] %.1f fps, %.0f KB/s | 队列 %d 帧 / 停留 %.0f ms | "
-                      "笔: 收到 %d 成功 %d 失败 %d%s%s"
+                print("[%s] [enc] %.1f fps, %.0f KB/s | 队列 %d 帧 / 停留 %.0f ms"
+                      " / 节流 %.0f ms | 笔: 收到 %d 成功 %d 失败 %d%s%s"
                       % (time.strftime("%H:%M:%S"), fps, kbps,
-                         len(cap.frame_q), srv.q_dwell, drecv, dok,
-                         dfail, extra, detail),
+                         len(cap.frame_q), srv.q_dwell, srv.take_pace_ms(),
+                         drecv, dok, dfail, extra, detail),
                       flush=True)
             else:
                 print("[enc] %.1f fps, %.0f KB/s | 队列 %d 帧 / 停留 %.0f ms"
-                      % (fps, kbps, len(cap.frame_q), srv.q_dwell), flush=True)
+                      " / 节流 %.0f ms"
+                      % (fps, kbps, len(cap.frame_q), srv.q_dwell,
+                         srv.take_pace_ms()), flush=True)
 
             # 端到端延迟：只在收到新回执时打，免得每周期刷同一行。
             # 数字含义是「服务端发出这一帧 → 平板把它交给屏幕」，含传输、解码、

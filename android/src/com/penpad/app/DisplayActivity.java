@@ -77,7 +77,9 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
     // 小米这类设备即使有硬件掌拒，快速甩笔时手腕压到屏幕仍会产生手指事件，
     // 混进笔迹里就是断线和乱连线。默认只收笔。
     // 用手机（没有笔）测试时把它改成 false，否则什么都画不出来。
-    private static final boolean PEN_ONLY = true;
+    // 手机测试用：没有笔的机器上让手指也能当笔发出去。
+    // 平板上保持 true——手指事件会把笔迹画乱的（2026-11-17 的教训）。
+    private static final boolean PEN_ONLY = false;
 
     // MotionEvent.TOOL_TYPE_PALM 在公开 SDK 里取不到（AOSP 内部值是 5），
     // 这里自己定义一个。
@@ -107,6 +109,10 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
     // 超过一帧就重锚回 now，宁可这次显示不等，也不积累。
     private static final long TIMELINE_AHEAD_MAX_NS = 16_000_000L;
     private boolean penDown = false;
+    // 最近一次拿到的视频尺寸：屏幕旋转/尺寸变化时要拿它重算黑边比例。
+    // 不存的话，竖屏启动、横屏使用就会一直用竖屏那套矩形（触摸整体偏掉）。
+    private volatile int videoW = 0;
+    private volatile int videoH = 0;
     // 累计发出的笔事件数，用来跟 PC 端的「收到 / 成功 / 失败」对账。
     private int sentTotal = 0;
     // 端到端延迟回执：每 30 帧回一条「这一帧我显示了」给服务端。
@@ -156,6 +162,14 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         buildHelpButton(root);
         // 状态提示放最上层，连不上时给用户一句人话
         buildStatusView(root);
+        // 屏幕旋转后父容器尺寸会变，必须按新尺寸重算视频矩形；
+        // 否则 surfaceView 还是旧的竖屏矩形，触摸坐标会整体偏（2026-11-19 手机实测）。
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (videoW > 0 && videoH > 0
+                    && ((r - l) != (or - ol) || (b - t) != (ob - ot))) {
+                applyVideoAspect(videoW, videoH);
+            }
+        });
         surfaceView.setFocusable(true);
         surfaceView.requestFocus();
         setContentView(root);
@@ -586,6 +600,8 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         if (w <= 0 || h <= 0) {
             return;
         }
+        videoW = w;
+        videoH = h;
         surfaceView.post(() -> {
             View parent = (View) surfaceView.getParent();
             if (parent == null) {
@@ -805,6 +821,11 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         startWriter();
 
         byte[] scratch = new byte[256 * 1024];
+        // 正在「丢到下一个关键帧」的追赶状态
+        boolean waitingKey = false;
+        // 帧到达节奏检测：上一帧到达时刻（微秒）+ 连续「到得太密」的帧数
+        long lastArriveUs = 0;
+        int denseCount = 0;
         try {
             while (running) {
                 int len = in.readInt();
@@ -817,11 +838,66 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
                 if (len > scratch.length) scratch = new byte[len];
                 in.readFully(scratch, 0, len);
 
-                Integer index = freeInputs.poll(2000, TimeUnit.MILLISECONDS);
+                boolean isKey = (flags & 1) != 0;
+
+                // 第二道积压检测：看「帧到得多密」。
+                //
+                // 第一道（喂不进解码器）只抓得到解码器自己在排队。可积压最常
+                // 待的地方更靠上游——adb / 手机 socket 的接收缓冲。那是内核缓冲，
+                // 没有反压：服务端一突发（实测编码端吐过 322fps），或者 App 被
+                // 切到后台几秒，多出来的帧就躺在那儿。之后 App 解多快、它就按
+                // 多快补，永远补不回来——实测焊死在 2.8 秒，重启 App 才回 22ms。
+                // 这种时候解码器一点都不忙，freeInputs 永远有货，第一道不会响。
+                //
+                // 但「在排空缓冲」有个骗不了人的特征：帧会**成串**到达。
+                // 直播中帧间隔 ≈ 1/FPS（本机 10ms），排空时只有 0.1~2ms。
+                // 连续 30 帧都不到标称间隔的 35%（≈100ms 的连珠帧），就认定在排空，
+                // 直接跳到下一个 IDR 把这条队清掉（跳非关键帧不会花屏，只停一下）。
+                // 门槛压这么低是为了不冤枉「编码端就是快」的情况：只有连续成串
+                // 才是缓冲的特征，偶尔两三帧挨在一起不算。
+                long arriveUs = System.nanoTime() / 1000L;
+                long nominalUs = Math.max(1L, 1_000_000L / Math.max(1, fps));
+                if (lastArriveUs != 0 && !waitingKey) {
+                    long gapUs = arriveUs - lastArriveUs;
+                    if (gapUs < nominalUs * 35 / 100) {
+                        if (++denseCount >= 30) {
+                            denseCount = 0;
+                            waitingKey = true;
+                            Log.w(TAG, "socket backlog: 帧间隔只剩 " + gapUs
+                                    + "us（标称 " + nominalUs
+                                    + "us），丢到下一个关键帧");
+                        }
+                    } else {
+                        denseCount = 0;
+                    }
+                }
+                lastArriveUs = arriveUs;
+
+                // 积压检测（2026-11-19 手机实测）：喂不进去就说明解码器在排队。
+                // 服务端发 100fps、手机解码上限也就 100fps 上下——只要积压过一次
+                // （桌面剧变时编码端会瞬间吐 160~300fps），多出来的帧就永远排在
+                // 前面，延迟像被焊住一样停在某个数上（实测 3.6 秒，重启 App 才回
+                // 22ms）。所以要有「喂不进去就丢到下一个 IDR」的追赶。
+                //
+                // 阈值必须给够：20ms 太敏感——解码一帧本来就要 9~13ms，加上
+                // SurfaceFlinger 排队，偶尔一次就超 20ms。误判的代价是丢掉后面
+                // 所有帧、等到 1.2 秒后的 IDR，用户看到的就是「有概率卡一下」。
+                // 实测 17:25:20 触发过一次，前后帧间隔 990ms。改成 100ms：
+                // 只有真的排起队（>100ms）才丢，正常抖动就正常喂。
+                Integer index = freeInputs.poll(waitingKey ? 0 : 100,
+                        TimeUnit.MILLISECONDS);
                 if (index == null) {
-                    Log.w(TAG, "decoder starved; dropping frame");
+                    if (!waitingKey) {
+                        waitingKey = true;
+                        Log.w(TAG, "decoder backlog: dropping to next keyframe");
+                    }
                     continue;
                 }
+                if (waitingKey && !isKey) {
+                    freeInputs.offer(index);
+                    continue;
+                }
+                waitingKey = false;
                 // 关键：任何失败路径都必须把 index 还回 freeInputs。
                 // 吞掉一个输入 buffer，解码器跑一会儿就没有可用 buffer 了，
                 // 输出就会变成绿条/花屏（异步模式的经典坑）。
