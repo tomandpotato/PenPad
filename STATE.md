@@ -66,10 +66,16 @@
   - **测试**：`test_tls_stream.py` 22 项（证书复用/指纹格式/握手/错误指纹/四分支/吞吐）+
     `test_tls_gate.py` 7 项（真实 `_gate_connection` 四条路径）全过；环回吞吐明文 2468 MB/s、
     TLS 732 MB/s，码流只要 5MB/s
-  - **还没做**：**平板端 TLS 客户端**（SSLSocket + 指纹固定 + 指纹变化确认）、安装包重打、
-    界面显示指纹。**没有平板 TLS 之前，WiFi 上的旧 APK 会被拒绝**（USB 直连不受影响，
-    adb reverse 走 127.0.0.1 免认证）
-  - **已知风险**：8769 配对页仍是 HTTP（里面带配对码），已在文档写明「扫码只在 USB 直连时做」
+  - **平板端 TLS 也做完了**：`TlsClient.java`（信任所有 + 自己固定 SHA-256 指纹）、
+    `openTransport()`（TCP → TLS → 指纹比对）、指纹变了弹窗确认（**默认拒绝**）、
+    长按右上角「IP」清除信任。**TLS 握手失败只在回环（adb reverse，物理 USB）才退回明文**，
+    WiFi 上不退回——那等于把加密关了换可用性
+  - **跨语言验证**：`test_android_tls.py` 用桌面 JDK 跑真正的 `TlsClient`，对 Python 的
+    TLS 服务端，6 项全过（**两边算出的指纹逐字节一致** 59:C2:68:20…，握手 183ms）
+  - **APK versionCode 7**（76.9KB，release 签名）。**还没真机验证**（没设备）
+  - **还没做**：重打 Inno 安装包（把 v7 APK 和 44MB 的新 exe 封进去）、界面显示指纹
+  - **已知风险**：8769 配对页仍是 HTTP（里面带配对码），已在文档写明「扫码只在 USB 直连时做」；
+    旧 APK（v6 及以前）在 WiFi 上会被新电脑端拒绝（USB 直连不受影响）
 
 ---
 

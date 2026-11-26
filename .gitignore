@@ -58,6 +58,8 @@ __pycache__/
 
 # ---- 安卓编译产物（源码在 android/src、android/res、android/jni 里）----
 /android/build/
+# test_android_tls.py 在桌面上编译 TlsClient 用的输出目录
+/android/build-tls-test/
 /android/classes/
 /android/classes2/
 /android/dexout/

@@ -77,8 +77,11 @@
 | TLS 吞吐 | ✅ 732 MB/s（环回，明文 2468 MB/s） | 码流 40Mbps ≈ 5MB/s，加密开销可忽略 |
 | 认证边界收紧 | ✅ | 不再「探测失败 = 全信任」 |
 | 8769 防火墙 | ✅ | P1 已加（`penpad-firewall.ps1`） |
-| **平板端 TLS 客户端** | ⏳ **没做** | 这就是下一步：SSLSocket + 指纹固定 + 指纹变化弹窗 |
-| 安装包带 `cryptography` | ⏳ | spec 已加 hiddenimports，还没重打 |
+| **平板端 TLS 客户端** | ✅ 代码完成 | `TlsClient.java` + `openTransport()`；Java↔Python 跨语言测 6 项 |
+| **平板端真机验证** | ⏳ 没有设备 | 只有编译 + 桌面 JVM 对打 |
+| 指纹变化确认弹窗 | ✅ 代码完成 | 默认拒绝；长按「IP」清信任 |
+| 安装包带 `cryptography` | ✅ exe 已重打（44MB，含 `_rust.pyd`） | `PenPad.spec` hiddenimports |
+| 安装包带新 APK | ⏳ 还没重打 Inno 包 | APK versionCode 7 已就绪 |
 | 配对码存储 | 明文 SharedPreferences | 可接受（见下） |
 
 ---
@@ -114,8 +117,12 @@
 ## 六、测试怎么跑
 
 ```bash
-python test_tls_stream.py   # 证书、握手、指纹、四分支策略、吞吐（22 项）
-python test_tls_gate.py     # 真实的 Server._gate_connection 四条路径（7 项）
+python test_tls_stream.py    # 证书、握手、指纹、四分支策略、吞吐（22 项）
+python test_tls_gate.py      # 真实的 Server._gate_connection 四条路径（7 项）
+python test_android_tls.py   # 平板端 TlsClient（Java）对真 TLS 服务端（6 项）
 ```
 
-两个都不需要平板、不需要开串流，几秒钟跑完。
+三个都不需要平板、不需要开串流，几秒钟跑完。第三个用的是普通 JDK——
+`TlsClient` 只依赖 `java.*` / `javax.net.ssl`，所以能在桌面上和 PC 端
+真正的 TLS 服务端对打。它验的是「两边算出来的指纹逐字节一致」：不一致
+的话，平板上会每次连接都弹「证书变了」。

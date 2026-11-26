@@ -46,6 +46,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLSocket;
 
 /**
  * H.264 版显示：MediaCodec 硬解直出 SurfaceView，GPU 内部做 YUV->RGB，零 CPU 拷贝。
@@ -132,6 +133,15 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
     private volatile boolean recovering = false;
     /** 解码器彻底失效（policy 判 FATAL）：让连接线程给用户看对症的提示。 */
     private volatile boolean codecFatal = false;
+    /** P3：这次连接是不是走了 TLS（只用于日志/提示，不参与协议）。 */
+    private volatile boolean lastWasTls = false;
+    /**
+     * 已经确认「TLS 走不通」的主机（目前只有 adb reverse 的 127.0.0.1）。
+     * 旧版电脑端不认 TLS：握手会被它当成乱码，这条路只能退回明文。
+     * 只对回环地址放行——回环在物理上就是那根 USB 线，不是网络。
+     */
+    private final Set<String> plainFallbackHosts =
+            Collections.synchronizedSet(new HashSet<String>());
 
     private volatile Socket socket;
     private volatile DataOutputStream out;
@@ -385,6 +395,12 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         b.setFocusable(false);
         b.setFocusableInTouchMode(false);
         b.setOnClickListener(v -> promptManualHost((TextView) v));
+        // 长按：清掉记住的证书指纹。只在「重装电脑后指纹对不上」时用得上，
+        // 放在这里是因为屏幕已经被画面占满，没有别的地方放这个低频动作。
+        b.setOnLongClickListener(v -> {
+            clearPins();
+            return true;
+        });
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 dpi(48), dpi(48));
         lp.gravity = Gravity.TOP | Gravity.END;
@@ -939,6 +955,139 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         }
     }
 
+    /**
+     * 一条明文 TCP 连接（TLS 就包在它上面）。
+     *
+     * 抽出来是为了「TLS 失败后换一条新连接重试」——TLS 握手失败时那条
+     * socket 里已经掺进了 ClientHello 和对端的明文回应，没法回退成明文用，
+     * 只能关掉重连。
+     */
+    private Socket plainConnect(String host, int port) throws IOException {
+        Socket s = new Socket();
+        try {
+            s.connect(new InetSocketAddress(host, port), 2000);
+            s.setTcpNoDelay(true);
+            s.setSoTimeout(0);
+            return s;
+        } catch (IOException e) {
+            try { s.close(); } catch (Exception ignored) { }
+            throw e;
+        }
+    }
+
+    /**
+     * P3：建连 = TCP + TLS + 指纹校验。
+     *
+     * 三条规矩：
+     *   1. 指纹没见过 → 记住（TOFU）。第一次连接本来就没有可比的东西。
+     *   2. 指纹和记住的不一样 → 弹窗问用户，**默认拒绝**，而且绝不悄悄降级成明文。
+     *   3. TLS 握手失败 → 只有回环（adb reverse，物理 USB）允许退回明文。
+     *      走 WiFi 的时候不退回——那是把加密关掉换可用性，等于没有 P3。
+     */
+    private Socket openTransport(String host, int port) throws IOException {
+        if (plainFallbackHosts.contains(host)) {
+            lastWasTls = false;
+            return plainConnect(host, port);
+        }
+        Socket raw = plainConnect(host, port);
+        SSLSocket tls;
+        try {
+            tls = TlsClient.wrap(raw, host, port);
+        } catch (IOException handshakeFailed) {
+            try { raw.close(); } catch (Exception ignored) { }
+            if (isUsbLoopback(host)) {
+                Log.w(TAG, "TLS 握手失败（" + handshakeFailed.getMessage()
+                        + "），回环连接退回明文");
+                plainFallbackHosts.add(host);
+                lastWasTls = false;
+                return plainConnect(host, port);
+            }
+            throw handshakeFailed;
+        }
+
+        String fp = TlsClient.peerFingerprint(tls);
+        String saved = pinFor(host);
+        if (saved == null) {
+            savePin(host, fp);
+            Log.i(TAG, "第一次连 " + host + "，记住证书指纹 " + fp);
+        } else if (!saved.equalsIgnoreCase(fp)) {
+            Log.w(TAG, "证书指纹变了：" + saved + " -> " + fp);
+            if (!confirmNewPin(host, saved, fp)) {
+                try { tls.close(); } catch (Exception ignored) { }
+                throw new IOException("证书指纹不被信任");
+            }
+            savePin(host, fp);
+        }
+        lastWasTls = true;
+        return tls;
+    }
+
+    private static boolean isUsbLoopback(String host) {
+        return "127.0.0.1".equals(host) || "localhost".equals(host);
+    }
+
+    private static final String KEY_TLS_PIN = "tls_pin_";
+
+    private android.content.SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    private String pinFor(String host) {
+        String v = prefs().getString(KEY_TLS_PIN + host, null);
+        return (v == null || v.isEmpty()) ? null : v;
+    }
+
+    private void savePin(String host, String fp) {
+        prefs().edit().putString(KEY_TLS_PIN + host, fp).apply();
+    }
+
+    /** 长按「IP」按钮用：把记住的指纹全清掉（重装电脑之后的自救）。 */
+    private void clearPins() {
+        int n = 0;
+        for (String k : prefs().getAll().keySet()) {
+            if (k.startsWith(KEY_TLS_PIN)) {
+                prefs().edit().remove(k).apply();
+                n++;
+            }
+        }
+        Toast.makeText(this, n > 0 ? "已清除 " + n + " 个证书信任" : "没有记住的证书",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * 指纹变了：问用户。
+     *
+     * 必须问，而且不能默认信任——「电脑重装了」和「有人在中间」在协议层
+     * 长得一模一样。默认拒绝 + 明确给出两个指纹，用户自己判断。
+     */
+    private boolean confirmNewPin(final String host, final String oldFp, final String newFp) {
+        final boolean[] trust = new boolean[1];
+        final CountDownLatch latch = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            new AlertDialog.Builder(this)
+                    .setTitle("电脑的证书变了")
+                    .setMessage("这台电脑（" + host + "）的证书指纹和上次不一样。\n\n"
+                            + "重装 PenPad、换电脑都会这样——那是正常的，点信任。\n"
+                            + "如果你没动过电脑，那可能是有人在中间冒充它，别信。\n\n"
+                            + "上次：" + TlsClient.shorten(oldFp) + "\n"
+                            + "这次：" + TlsClient.shorten(newFp))
+                    .setCancelable(false)
+                    .setPositiveButton("是我自己重装的，信任", (d, w) -> {
+                        trust[0] = true;
+                        latch.countDown();
+                    })
+                    .setNegativeButton("不连", (d, w) -> {
+                        trust[0] = false;
+                        latch.countDown();
+                    })
+                    .show();
+        });
+        try {
+            latch.await(120, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) { }
+        return trust[0];
+    }
+
     private void connectLoop() {
         while (running) {
             try {
@@ -954,12 +1103,11 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
                     host = "127.0.0.1";
                     port = PORT;
                 }
-                Socket s = new Socket();
-                s.connect(new InetSocketAddress(host, port), 2000);
-                s.setTcpNoDelay(true);
+                Socket s = openTransport(host, port);
                 socket = s;
                 out = new DataOutputStream(s.getOutputStream());
-                Log.i(TAG, "connected to " + host + ":" + port);
+                Log.i(TAG, "connected to " + host + ":" + port
+                        + (lastWasTls ? " (TLS)" : " (明文)"));
                 consecutiveFails = 0;
                 discoveryLocked = true;
                 setStatus("握手中…");
@@ -996,7 +1144,7 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
                             consecutiveFails = 0;
                             Log.i(TAG, "discovery unlocked, will re-scan");
                         }
-                        showConnectHint(fails);
+                        showConnectHint(fails, e);
                         // 原来是一整段 sleep(1000)，按刷新键得等满一秒。
                         // 切成 10 片，每片看一眼有没有新的刷新请求。
                         for (int i = 0; i < 10 && !refreshRequested; i++) {
@@ -1017,7 +1165,19 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
      * 第一次失败只说「重试中」，连试两次才把排查清单摊出来——否则网线
      * 抖一下屏幕上就糊一大段字，反而吓人。
      */
-    private void showConnectHint(int fails) {
+    private void showConnectHint(int fails, Exception cause) {
+        String msg = cause == null ? "" : String.valueOf(cause.getMessage());
+        if (msg.contains("证书指纹不被信任")) {
+            // 别让用户去查数据线——问题在信任，不在网络。
+            setStatus("电脑的证书和上次不一样，已拒绝连接。\n\n"
+                    + "如果是你自己重装的 PenPad，长按右上角「IP」清掉旧信任再连。");
+            return;
+        }
+        if (msg.contains("加密")) {
+            setStatus("电脑要求加密连接，但握手没成功。\n\n"
+                    + "确认电脑和平板上的 PenPad 都是最新版本。");
+            return;
+        }
         if (fails >= 2) {
             setStatus("连不上电脑\n\n"
                     + "1. 数据线是能传数据的那种吗（不是纯充电线）\n"
@@ -1056,6 +1216,10 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
             }
         }
 
+        if (isMagic(magic, "PENT")) {
+            readAsciiLine(in);   // 吃掉行尾的 "LS"，剩下的交给提示
+            throw new IOException("电脑要求加密连接（PENTLS）");
+        }
         if (!isMagic(magic, "PENP")) {
             throw new IOException("bad magic");
         }
