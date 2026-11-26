@@ -212,8 +212,11 @@ def _read_line(conn, limit=256):
         buf += chunk
     return buf.split(b"\n", 1)[0].decode("ascii", "replace").strip()
 
-# ---------- 复用 server.py 的笔注入 ----------
-from server import PenInjector  # noqa: E402
+# ---------- 笔注入 ----------
+# 只从 pen_injector 借 PenInjector，不要再 import server：
+# server.py 是老的 MJPEG 网页版，头上挂着 mss / PIL / websockets / numpy，
+# 一句 from server import 就会把 38MB 图像依赖全拖进 exe（78MB 的病根）。
+from pen_injector import PenInjector  # noqa: E402
 import psm_bridge  # noqa: E402
 import discovery  # noqa: E402
 import encoder  # noqa: E402
@@ -1113,6 +1116,34 @@ def _arg(name, default=None):
     return default
 
 
+CFG_PATH = os.path.join(HERE, "penpad.ini")
+
+
+def _load_ini(path=CFG_PATH):
+    """读 penpad.ini，返回 {键: 值}。
+
+    格式故意做得最笨：一行一个 `键 = 值`，# 号后面到行尾是注释。
+    这么写是为了让人（我）在资源管理器里双击记事本就能改，不用懂代码。
+
+    文件不存在就当空配置——老版本没有这个文件，照样能跑。
+    读坏了也只打一行日志，不拦启动：配置字段的锅不该让整个服务起不来。
+    """
+    cfg = {}
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if not line or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                cfg[k.strip().lower()] = v.strip()
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print("[cfg] 读 %s 失败（忽略，用默认值）：%s" % (path, e), flush=True)
+    return cfg
+
+
 def _reread(mon):
     """改完分辨率/位置之后重新读一遍这块屏的矩形。
 
@@ -1259,16 +1290,21 @@ def main():
         TARGET_DISPLAY = v
     if "--no-pen-map" in sys.argv:
         PEN_MAP_TO_TARGET = False
-    v = _arg("--fps")
+    # 配置来源优先级：命令行 > penpad.ini > 代码里的默认值。
+    # ini 的存在就是为了「改完重启就生效」：不用懂命令行、不用碰源码。
+    cfg = _load_ini()
+
+    v = _arg("--fps", cfg.get("fps"))
     if v:
         try:
             FPS = max(30, min(240, int(v)))
         except ValueError:
-            print("[cfg] --fps 要一个整数，忽略 %r" % v, flush=True)
+            print("[cfg] fps 要一个整数，忽略 %r" % v, flush=True)
     # 关键帧间隔跟着帧率走：FPS=100 时 120 帧 ≈ 1.2 秒，和原来一致。
-    v = _arg("--keyint")
-    KEYINT = int(v) if v else max(30, int(round(FPS * 1.2)))
-    v = _arg("--bitrate")
+    # 显式给了 --keyint 就用它；没给就先记着，等下面 set-mode 把 FPS
+    # 修正完再算——不然按一个最终用不上的帧率算，间隔就歪了。
+    _keyint_want = _arg("--keyint")
+    v = _arg("--bitrate", cfg.get("bitrate"))
     if v:
         BITRATE = v
 
@@ -1311,16 +1347,33 @@ def main():
     if mon:
         want = _arg("--set-mode")           # 形如 2560x1600 或 2560x1600@100
         if want:
+            # 帧率和屏幕刷新率必须是同一个数：100fps 的流打在 60Hz 的屏上，
+            # 一半的帧要白等一个 vsync，白送 8~16ms。
+            # penpad.ini 里的 fps 是唯一的真相，--set-mode 里写的赫兹跟它
+            # 打架时以 fps 为准——启动脚本是老的、ini 是刚改的，这种时候
+            # 不能拿旧的覆盖新的。
+            size, _, hz = want.partition("@")
+            hz = hz.strip()
+            if hz and hz != str(FPS):
+                print("[cfg] --set-mode 的 %sHz 和 fps=%d 对不上，"
+                      "按 fps 改成 %dHz" % (hz, FPS, FPS), flush=True)
             try:
-                size, _, hz = want.partition("@")
                 w_s, _, h_s = size.lower().partition("x")
                 ok, note = displays.set_mode(
                     mon["device"], int(w_s), int(h_s),
-                    int(hz) if hz else None)
+                    FPS if hz else None)
                 print("[display] %s：%s" % ("改分辨率成功" if ok else "改分辨率失败",
                                           note), flush=True)
                 if ok:
                     mon = _reread(mon)
+                # 驱动不一定支持你填的那个刷新率。不管 set_mode 报成没成，
+                # 都以屏幕实际能跑的为准——FPS 和屏刷新率悄悄错开，比不改
+                # 还糟（一半的帧要白等一个 vsync）。这里回退是无声的坑，
+                # 所以必须打一行日志告诉你。
+                if hz and mon.get("hz") and mon["hz"] != FPS:
+                    print("[cfg] 虚拟屏实际只有 %dHz，FPS 从 %d 退回 %d"
+                          % (mon["hz"], FPS, mon["hz"]), flush=True)
+                    FPS = mon["hz"]
             except Exception as e:
                 print("[display] --set-mode 参数不对：%r（%s）" % (want, e),
                       flush=True)
@@ -1334,6 +1387,13 @@ def main():
                                        note), flush=True)
             if ok:
                 mon = _reread(mon)
+
+    # FPS 到这一步才真正定下来（ini/命令行给的，再被虚拟屏实际能力修正过），
+    # 关键帧间隔现在跟着它算。KEYINT 不管 FPS，发送端和编码端就会错拍。
+    if _keyint_want:
+        KEYINT = int(_keyint_want)
+    else:
+        KEYINT = max(30, int(round(FPS * 1.2)))
 
     if mon:
         STREAM_WIDTH, STREAM_HEIGHT = mon["w"], mon["h"]

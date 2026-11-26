@@ -17,10 +17,12 @@
 - **本地墨迹 InkOverlay 已恢复**（从 HEAD 取回，APK 重建通过），真机效果待验
 - **抓屏调研结论**：抓屏层无延迟可回收（OBS 源码 + Magpie/Sunshine 文档），详见 `WORK-REPORT-2026-11-19.md`
 - **AUD 10ms 未做**：需重建 ffmpeg（slim 无 nut muxer）+ 写 NUT 解复用，2~3 天
-- ⚠️ 工作区仍是 preslim 回滚态，缺 `-flush_packets 1 -avioflags direct` / `-tune ull` / `-surfaces 1`
+- **preslim 参数已在代码里（2026-11-19 19:30 核对，原警告作废）**：`-flush_packets 1 -avioflags direct` 在 `penpad_h264.py` 的 `Capture._spawn()`，`-tune ull` / `-surfaces 1` 在 `encoder.py` 的 `_nvenc_args()`。以后别再按「工作区回滚态」去补这几个参数
+- **P0 收口（包体/开关/版本号）**：`penpad_h264.py` 改从 `pen_injector` 取 `PenInjector`（不再 import `server`）；`PenPad.spec` 的 hiddenimports 只留实际用到的模块、`excludes` 排掉 server/numpy/mss/websockets/PIL；APK 的 `PEN_ONLY` 改为 true（设备没有笔时自动退回手指，手机测试机不会黑屏）；`versionCode` 由 `android/build.ps1` 每次构建自动 +1（本版 **2 / 1.0.1**）。已入库：commit `P0 收口` + tag **v1.3.1**
 - **帧堆积（延迟被焊死到 2.8 秒）已修**：发送端按 pts 卡节奏 + 回执积压哨兵 + 平板侧
   「帧到得太密」检测；`BACKLOG_MAX` 3 → 0。实测同样的全屏闪屏压力下延迟 21~36ms 不动
 - `kill_penpad.ps1` 加了按端口兜底（CIM 被权限挡住时以前会「没有旧实例」却还占着 8767）
+- **移动端内核级调研**（[MOBILE-LATENCY-KERNEL.md](MOBILE-LATENCY-KERNEL.md)）：解码线程已 `nice=-19`、合成已 `HWC DEVICE` 直出，**内核级没有余量**；真正没做的是 App 从没调 `surface.setFrameRate()`，系统 `DynFPS` + 内容检测可能把面板降到 90/60/30。不用 root，改一行
 
 ---
 
@@ -36,10 +38,10 @@
 
 | 模块 | 文件 | 状态 |
 |---|---|---|
-| PC 端服务 | `penpad_h264.py`（源码直跑，或 `dist_v3\PenPad\PenPad.exe`） | ✅ 可用 |
+| PC 端服务 | `penpad_h264.py`（源码直跑，或 `dist\PenPad\PenPad.exe`，唯一出货包） | ✅ 可用 |
 | 编码 | `encoder.py` + `vendor/ffmpeg-slim`（自编 7.1.1，2.38MB） | ✅ nvenc 实测可用 |
 | 笔注入 | `pen_injector.py`（Windows Ink `InjectSyntheticPointerInput`） | ✅ 压感/倾斜/擦除都通 |
-| 平板端 | `android/PenPad.apk`（62KB，2026-11-18 00:59 编译） | ✅ 可用 |
+| 平板端 | `android/PenPad.apk`（64.9KB，versionCode 2 / 1.0.1，2026-11-19 19:26 编译） | ✅ 可用；手机测试仍可用手指（无笔设备自动退回） |
 | 启动器 | `PenPad.pyw`（Canvas 自绘 v2 界面） | ✅ 已修未响应 |
 | 副屏 | `displays.py` + 第三方 VDD 驱动 | ✅ 真机验收过 |
 | 开机自启 | `start_silent.vbs` → `run_penpad_hidden.ps1` | ✅ 不弹 UAC |
@@ -127,14 +129,17 @@
 ## 五、产物版本现状（这是「统一不了」的核心原因之一）
 
 ```
-dist/          59M   旧（全量 ffmpeg）
-dist_old/      59M   旧
-dist_new/      28M   瘦身后第一版
-dist_v3/       27M   ← 现在应该用这个（switch_v3.bat 指向它）
-versions/      v1.0-h264-hw / v1.1-60fps / v1.2-pre-slim-223MB
+dist/PenPad/               34M (du) / 30.8MiB (988 文件)   ← 唯一出货包，switch_dist.bat 指向它
+android/PenPad.apk         64.9KB  versionCode 2 / versionName 1.0.1
+versions/_legacy-dist/     dist_old 59M + dist_new 28M + dist_v3 27M（只作归档，别再跑）
+versions/                  v1.0-h264-hw / v1.1-60fps / v1.2-pre-slim-223MB / v1.3-slim-24MB
 ```
 
-四个 dist + 三个手工版本目录，曾经**没有 git**。
+**2026-11-19 19:30 收敛**：出货包只有一个，就是 `dist\PenPad\`，用的是新 spec
+（numpy / PIL / mss / websockets 全部不进包，78MB → 30.8MiB）。启动冒烟：NVENC、
+100fps、ddagrab 正常，日志里 `-tune ull` / `-surfaces 1` / `-flush_packets 1` /
+`-avioflags direct` 四个参数齐全。旧包 `dist_old` / `dist_new` / `dist_v3` 已移到
+`versions/_legacy-dist/`，`switch_v3.bat` / `switch_new.bat` 已删除，改用 `switch_dist.bat`。
 
 **2026-11-18 01:40 已入库**：`git init` 完成，首个提交 `6444dcf`，tag `v1.3`。
 125 个文件 / 2.8MB，只跟源码与文档。
@@ -155,3 +160,4 @@ versions/      v1.0-h264-hw / v1.1-60fps / v1.2-pre-slim-223MB
 | [latency/QUICKSTART.md](latency/QUICKSTART.md) | **十分钟照做，相机定标出真数** | 起床先看这个 |
 | [SECOND-SCREEN.md](SECOND-SCREEN.md) | 副屏（VDD）全套 | 已验收 |
 | [STYLUS-RESEARCH.md](STYLUS-RESEARCH.md) | 笔输入调研 + n 字根因 | 动笔之前先看 |
+| [MOBILE-LATENCY-KERNEL.md](MOBILE-LATENCY-KERNEL.md) | 移动端内核级能做什么 + 本机实测 | 别把「锁刷新率」当成内核活 |

@@ -71,3 +71,6 @@ __pycache__/
 /_*.png
 pair.png
 _pair_test.png
+
+# ---- 一次性探针工具（编译产物，不进仓）----
+/_cs_probe/

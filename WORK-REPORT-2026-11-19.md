@@ -78,7 +78,7 @@
 
 ## 六、遗留与风险
 
-1. **git ≠ 工作区 ≠ 出货包**：工作区是 preslim 回滚态，缺 `-flush_packets 1 -avioflags direct`、`-tune ull`、`-surfaces 1`。用当前树打包会比 dist_v3 慢。**未修**。
+1. ~~**git ≠ 工作区 ≠ 出货包**：工作区是 preslim 回滚态，缺 `-flush_packets 1 -avioflags direct`、`-tune ull`、`-surfaces 1`。~~ **2026-11-19 19:30 复核：这条不成立。** 四个参数都在代码里（`Capture._spawn()` 与 `encoder._nvenc_args()`），当前树打出来的包实测就是 100fps + NVENC，不比 dist_v3 慢。以 `STATE.md` 为准。
 2. 本机虚拟屏没起来（VDD 驱动 Started 但无显示器），自启脚本 `--display virtual` 会 30 秒后 exit 2，GUI 还先说「服务起来了」。
 3. 扫码新端口 8769 没有防火墙规则，首次扫码可能被拦。
 4. 无签名、无安装包、APK 仍是 debug key。
@@ -89,7 +89,7 @@
 
 | 优先级 | 事项 | 成本 |
 |---|---|---|
-| 1 | 把工作区那三行参数补回来 | 5 分钟 |
+| 1 | ~~把工作区那三行参数补回来~~ 已确认本来就在，无需补 | 0 分钟 |
 | 2 | 真机验墨迹 + 扫码 | 30 分钟（需要人） |
 | 3 | 一键体检（驱动/虚拟屏/防火墙/编码器） | 1~2 天 |
 | 4 | 签名 + 安装包 | 3~5 天 |

@@ -75,11 +75,14 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
     // 只接受手写笔事件，手指/手掌一律丢弃。
     //
     // 小米这类设备即使有硬件掌拒，快速甩笔时手腕压到屏幕仍会产生手指事件，
-    // 混进笔迹里就是断线和乱连线。默认只收笔。
-    // 用手机（没有笔）测试时把它改成 false，否则什么都画不出来。
-    // 手机测试用：没有笔的机器上让手指也能当笔发出去。
-    // 平板上保持 true——手指事件会把笔迹画乱的（2026-11-17 的教训）。
-    private static final boolean PEN_ONLY = false;
+    // 混进笔迹里就是断线和乱连线。发布版必须是 true（2026-11-17 的教训）。
+    //
+    // 但「改成 false 用手机测试」那条后门不能留——打包出去的 APK 谁也不会
+    // 再改常量。所以这里按系统能力自动退化：设备声明有笔才 pen-only，
+    // 手机（没有笔）上允许手指当笔，否则手机打开什么都画不出来。
+    // 判定见 onCreate 里的 penOnly。
+    private static final boolean PEN_ONLY = true;
+    private boolean penOnly = PEN_ONLY;
 
     // MotionEvent.TOOL_TYPE_PALM 在公开 SDK 里取不到（AOSP 内部值是 5），
     // 这里自己定义一个。
@@ -180,6 +183,13 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         surfaceView.setFocusable(true);
         surfaceView.requestFocus();
         setContentView(root);
+
+        // 有笔的设备只收笔；没有笔的手机允许手指当笔（不然屏幕全黑画不动）。
+        // "android.hardware.stylus" 是系统声明的硬件能力（没有 PackageManager
+        // 常量，SDK 里没这个字段，别去 import 它）。
+        penOnly = PEN_ONLY
+                && getPackageManager().hasSystemFeature("android.hardware.stylus");
+        Log.i("PenPadInk", "penOnly=" + penOnly);
 
         setStatus("正在寻找电脑…");
         running = true;
@@ -1339,7 +1349,7 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         }
 
         if (penIndex < 0) {
-            if (PEN_ONLY) {
+            if (penOnly) {
                 return true;        // 整个事件里没有笔
             }
             penIndex = 0;
@@ -1349,7 +1359,7 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         int tool = e.getToolType(penIndex);
         boolean isPen = tool == MotionEvent.TOOL_TYPE_STYLUS
                 || tool == MotionEvent.TOOL_TYPE_ERASER;
-        if (PEN_ONLY && !isPen) {
+        if (penOnly && !isPen) {
             return true;
         }
 

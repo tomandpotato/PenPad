@@ -1,6 +1,9 @@
-﻿# PenPad APK 构建（不依赖 Gradle）
+# PenPad APK 构建（不依赖 Gradle）
 # 依赖：JDK 17 + Android SDK(build-tools 35.0.0, platforms/android-35)
-# 用法：pwsh -File build.ps1
+# 用法：pwsh -File build.ps1          每次构建自动 versionCode +1
+#      pwsh -File build.ps1 -NoBump     保持当前 versionCode（调参时用）
+
+param([switch]$NoBump)
 
 $ErrorActionPreference = 'Stop'
 
@@ -31,6 +34,21 @@ foreach ($f in @('compiled.zip','base.apk','unsigned.apk','aligned.apk')) {
 Write-Host '[2/7] aapt2 compile 资源' -ForegroundColor Cyan
 & "$BT\aapt2.exe" compile --dir res -o build\compiled.zip
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
+
+Write-Host '[2.5/7] versionCode +1' -ForegroundColor Cyan
+if (-not $NoBump) {
+    $manifestPath = Join-Path $here 'AndroidManifest.xml'
+    $mf = [System.IO.File]::ReadAllText($manifestPath)
+    $m = [regex]::Match($mf, 'android:versionCode="(\d+)"')
+    if (-not $m.Success) { throw 'AndroidManifest.xml 缺少 android:versionCode' }
+    $oldCode = [int]$m.Groups[1].Value
+    $newCode = $oldCode + 1
+    $mf2 = $mf.Replace($m.Value, ('android:versionCode="' + $newCode + '"'))
+    [System.IO.File]::WriteAllText($manifestPath, $mf2, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host ("      versionCode " + $oldCode + " -> " + $newCode + "（连同 AndroidManifest.xml 一起提交）")
+} else {
+    Write-Host '      -NoBump：保持现有 versionCode'
+}
 
 Write-Host '[3/7] aapt2 link' -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path 'gen' | Out-Null
@@ -97,6 +115,7 @@ if (-not (Test-Path 'debug.keystore')) {
 if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
 
 & "$BT\apksigner.bat" verify --print-certs PenPad.apk | Select-Object -First 4
+& "$BT\aapt2.exe" dump badging PenPad.apk | Select-String 'versionCode' | Select-Object -First 1
 
 $size = [math]::Round((Get-Item 'PenPad.apk').Length / 1KB, 1)
 Write-Host ""
