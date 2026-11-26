@@ -8,6 +8,17 @@
 
 ---
 
+## 2026-11-19 更新
+
+- **开源骨架**：GPL-3.0 + `NOTICE.md`（商标声明）+ 新 README（`d04ef86`）
+- **扫码一键绑定**：`pairing.py` + GUI「扫码绑定」+ `penpad://connect` intent（`c8d0724`）。本机验过 HTTP 200/403 与 QR 生成，**未真机扫码**
+- **本地墨迹 InkOverlay 已恢复**（从 HEAD 取回，APK 重建通过），真机效果待验
+- **抓屏调研结论**：抓屏层无延迟可回收（OBS 源码 + Magpie/Sunshine 文档），详见 `WORK-REPORT-2026-11-19.md`
+- **AUD 10ms 未做**：需重建 ffmpeg（slim 无 nut muxer）+ 写 NUT 解复用，2~3 天
+- ⚠️ 工作区仍是 preslim 回滚态，缺 `-flush_packets 1 -avioflags direct` / `-tune ull` / `-surfaces 1`
+
+---
+
 ## 一句话
 
 **「免驱动的安卓数位屏」已经能用了**：USB 直连出画面、压感笔能画、副屏能开、
