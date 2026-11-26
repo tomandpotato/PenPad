@@ -1,4 +1,4 @@
-# PenPad 首次设置引导
+﻿# PenPad 首次设置引导
 #
 # 装完之后跑一次，把「能不能用」一次性判清楚：
 #   1. 平板 App 在不在（安装目录 \android\PenPad.apk）
@@ -9,6 +9,12 @@
 #
 # 这份脚本只读不写，除了「按 a 装 APK」那一步会调 adb install。
 # 没有管理员权限也能跑。
+#
+# 用法：
+#   .\first-run.ps1            跑完停在「按回车退出」
+#   .\first-run.ps1 -NoPause   跑完直接退出（自动化 / 安装包静默用）
+
+param([switch]$NoPause)
 
 $ErrorActionPreference = 'SilentlyContinue'
 $here = $PSScriptRoot
@@ -98,6 +104,11 @@ Dim 'WiFi：电脑上点「扫码绑定」，用平板相机扫二维码'
 Write-Host ''
 Write-Host ("  小结：" + $ok + " 项就绪，" + $warnN + " 项要注意，" + $bad + " 项缺失") -ForegroundColor White
 Write-Host ''
+
+if ($NoPause) {
+    # 自动化 / 静默安装：不等人，直接退出
+    exit 0
+}
 
 if ($adb -and $devs -gt 0) {
     $ans = Read-Host '  按 a 安装平板 App，其他键退出'

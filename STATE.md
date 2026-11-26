@@ -27,7 +27,10 @@
 - **移动端内核级调研**（[MOBILE-LATENCY-KERNEL.md](MOBILE-LATENCY-KERNEL.md)）：解码线程已 `nice=-19`、合成已 `HWC DEVICE` 直出，**内核级没有余量**；真正没做的是 App 从没调 `surface.setFrameRate()`，系统 `DynFPS` + 内容检测可能把面板降到 90/60/30。不用 root，改一行
 - **P1 收口（2026-11-19 晚）**：三件事，PC 证书按老大的意思跳过
   - **APK 正式签名**：`android/release.keystore`（RSA 4096，`OU=Release`，SHA-256 `6209b6a5…e6be520`），口令在本机 `android/keystore.properties`，两个都被 gitignore。`build.ps1` 检测到口令文件就自动走 release 签名，`-Debug` 可强制旧行为；每次构建顺手同步 `version.py` 的 APK 版本号。**平板上旧的 debug 签名版必须先卸载**，覆盖装会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`
-  - **安装包**：`installer/`（Inno Setup 7）。用户级装到 `%LOCALAPPDATA%\Programs\PenPad`，带 APK、放行 8767/8768/8769、可选开机自启、`first-run.ps1` 五项检查。`dist-installer/PenPad-Setup-1.4.0.exe` 编译通过（11.6MB，SHA-256 `58D108C7…6F6622BC`）；本会话沙箱写不了 AppData/注册表，完整安装流程要在真实桌面验一次
+  - **安装包**：`installer/`（Inno Setup 7）。用户级装到 `%LOCALAPPDATA%\Programs\PenPad`，带 APK、放行 8767/8768/8769、可选开机自启、`first-run.ps1` 五项检查。产物 11.6MB，SHA-256 `7852FB06…3066C7`
+  - **安装/卸载实测（2026-11-19 21:35，真机真权限）**：装到 `PenPadTest2` → 主程序 / APK / 脚本 / 开始菜单 3 个快捷方式 / 桌面 / 卸载注册表键全部到位，`exit=0`；首次引导在安装目录读到 APK / VDD / adb / GTX 1660 SUPER，4 就绪 1 注意；**运行中直接卸载** → 程序被结束、目录 / 快捷方式 / 注册表全清；**运行中直接覆盖升级** → `exit=0`，旧进程被杀、新文件就位。防火墙规则的实际写入没验到（当前会话没有管理员令牌，UAC 无法应答）
+  - **顺带修掉的两个真问题**：① 程序没关就卸载会留下删不掉的 `PenPad.exe` + `_internal`（PyInstaller 不响应 Restart Manager）→ 安装/卸载前都先 `taskkill /IM PenPad.exe /F /T`；② `first-run.ps1` 加了 `-NoPause`，自动化跑法不再卡在 Read-Host
+  - **测试环境注意**：从本工作区路径直接运行 Inno 安装器会 `exit=1` 且不写日志（连官方 Inno Setup 6 安装器也一样），**复制到 `%TEMP%` 再跑就正常**。以后自动化测安装包先复制出来，别以为是产物坏了
   - **版本检查**：`version.py`（唯一版本源）+ `update_check.py`；界面底部显示版本、新增「检查更新」按钮，有新版变黄不弹窗。默认 `UPDATE_FEED_URL` 为空 = 不联网，只提示 + 打开下载页，不做静默自替换
   - **没做**：PC 代码签名（证书要钱，SmartScreen 仍会弹「未知发布者」）；静默自动更新
 

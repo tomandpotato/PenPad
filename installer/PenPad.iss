@@ -1,4 +1,4 @@
-; PenPad 安装包（Inno Setup）
+﻿; PenPad 安装包（Inno Setup）
 ; ---------------------------------------------------------------------------
 ; 编译：powershell -NoProfile -ExecutionPolicy Bypass -File installer\build-installer.ps1
 ; 直接编译：ISCC.exe /DMyAppVersion=1.4.0 PenPad.iss
@@ -80,13 +80,16 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 ; 放行 8767/8768/8769。用户级安装没有管理员权限，脚本会自己弹一次 UAC；
 ; 用户点了取消也不影响安装，只是 Windows 首次连接时会自己弹防火墙询问。
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\penpad-firewall.ps1"" -Quiet"; StatusMsg: "正在配置 Windows 防火墙…"; Flags: runhidden
+; skipifsilent：静默安装（企业部署 / 自动化）不弹 UAC。交互安装照常弹一次。
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\penpad-firewall.ps1"" -Quiet"; StatusMsg: "正在配置 Windows 防火墙…"; Flags: runhidden skipifsilent
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\first-run.ps1"""; Description: "打开首次设置引导（推荐）"; Flags: postinstall nowait skipifsilent
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 PenPad"; Flags: nowait postinstall skipifsilent unchecked
 
 [UninstallRun]
 ; 卸载时清掉防火墙规则。要提权，所以在脚本里自己处理。
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\penpad-firewall.ps1"" -Remove"; Flags: runhidden; RunOnceId: "PenPadFirewallRemove"
+; -Quiet：卸载时若拿不到管理员权限就安静跳过，绝不卡住卸载流程
+Filename: "{sys}\taskkill.exe"; Parameters: "/IM PenPad.exe /F /T"; Flags: runhidden; RunOnceId: "PenPadKillBeforeUninstall"
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\penpad-firewall.ps1"" -Remove -Quiet"; Flags: runhidden; RunOnceId: "PenPadFirewallRemove"
 
 [UninstallDelete]
 ; 运行时生成的文件（安装目录里原本没有）
@@ -98,7 +101,19 @@ Type: filesandordirs; Name: "{app}\token.txt"
 Type: filesandordirs; Name: "{app}\pair.png"
 
 [Code]
-// 装之前如果 PenPad 正在跑，CloseApplications=yes 会试着关它；关不掉就提醒。
+// 装之前先把在跑的 PenPad 结束掉。
+//
+// 为什么不能只靠 CloseApplications=yes：PyInstaller 打出来的程序不响应
+// Restart Manager 的关闭请求，实测升级时文件被占用、装完还是旧文件。
+// 这里直接 taskkill /T，连带它拉起来的 ffmpeg 一起结束。
+procedure KillPenPad();
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM PenPad.exe /F /T',
+       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 function InitializeSetup(): Boolean;
 begin
   Result := True;
@@ -106,8 +121,6 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
-  begin
-    // 只是留一个空钩子，方便以后在这里加「检测虚拟屏驱动」之类的逻辑。
-  end;
+  if CurStep = ssInstall then
+    KillPenPad();
 end;

@@ -47,7 +47,8 @@ powershell -File installer/build-installer.ps1 -SkipExe
 | 防火墙 | 放行 TCP 8767 / UDP 8768 / TCP 8769（`penpad-firewall.ps1` 自己提权，弹一次 UAC） |
 | 首次引导 | 勾选后打开 `first-run.ps1`：检查 APK / 虚拟屏 / 防火墙 / adb / 显卡 |
 | 开机自启 | 可选，写 `HKCU\...\Run`，指向 `penpad-autostart.vbs` |
-| 卸载 | 删程序目录、快捷键、防火墙规则 |
+| 安装/升级前 | `taskkill /IM PenPad.exe /F /T`——PyInstaller 的程序不响应 Restart Manager，不先结束它，升级时文件被占、装完还是旧文件（实测踩过） |
+| 卸载 | 先结束 PenPad，再删程序目录、快捷键、防火墙规则 |
 
 **为什么装用户目录而不是 Program Files**：程序运行时往自己目录写
 `penpad.log` / `token.txt` / `penpad.ini`，Program Files 下普通用户没写权限。
@@ -62,11 +63,30 @@ powershell -File installer/build-installer.ps1 -SkipExe
   （PyInstaller 目录替换到一半会留下半个程序）
 - 驱动自动安装：VDD 只检测并提示，不代装（驱动签名/提权另说）
 
-## 本地验证
+## 本地验证（2026-11-19 实测过）
 
-编译成功不等于装得上。自测一遍：
+编译成功不等于装得上。最小自测：
 
-1. 双击 `dist-installer/PenPad-Setup-1.4.0.exe`，走完向导
-2. 桌面快捷方式 → 能起来，底部显示 `v1.4.0`
-3. 开始菜单 →「首次设置引导」→ 五项检查都读到
-4. 控制面板卸载 → 目录、快捷键、防火墙规则都清掉
+1. 双击安装包走完向导 → 桌面/开始菜单快捷方式、卸载注册表键都在
+2. 打开 PenPad，底部显示 `v1.4.0`
+3. 开始菜单 →「首次设置引导」→ 五项检查：APK / 虚拟屏 / 防火墙 / adb / 显卡
+4. **不关程序直接卸载** → 程序被结束、目录和快捷方式全清（验证 taskkill 生效）
+5. 卸载后再装一次，确认没有残留挡路
+
+### 自动化/命令行测试的两个坑
+
+- **Inno 安装器从本工作区路径直接运行会 `exit=1` 且不写日志**，连
+  Inno Setup 自己的安装器也一样；**复制到 `%TEMP%` 再跑就正常**。
+  这是测试环境的怪癖，不是产物坏了——别急着重新编译。
+- `/DIR=` 参数里的路径含空格（用户名带空格很常见）时**必须加引号**，
+  否则安装器会把路径截断成 `C:\Users\wo`，报「无法创建目录，错误 5」。
+
+静默安装（自己用，注意会跳过防火墙和首次引导）：
+
+```powershell
+$temp = Join-Path $env:TEMP 'PenPad-Setup.exe'
+Copy-Item dist-installer\PenPad-Setup-1.4.0.exe $temp -Force
+$a = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',
+       '/DIR="' + (Join-Path $env:LOCALAPPDATA 'Programs\PenPad') + '"')
+(Start-Process $temp -ArgumentList $a -Wait -PassThru).ExitCode   # 0 = 成功
+```
