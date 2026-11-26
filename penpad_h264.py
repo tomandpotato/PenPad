@@ -403,6 +403,8 @@ class Capture:
         self._restart_hist = collections.deque(maxlen=16)
         self._rec_lock = threading.Lock()
         self._stopping = False
+        # 无客户端时抓屏进程退出的报警只打一次，重抓成功后复位。
+        self._idle_dead_reported = False
 
     @property
     def has_client(self):
@@ -490,6 +492,7 @@ class Capture:
             # 新 ffmpeg 已经起来了，现在才踢客户端：重抓失败时不该白踢一次。
             self.epoch += 1
         self.stderr_tail.clear()
+        self._idle_dead_reported = False
         self.last_frame_ts = time.time()
         threading.Thread(target=self._reader, args=(proc, self._gen),
                          daemon=True).start()
@@ -576,13 +579,22 @@ class Capture:
             time.sleep(0.4)
             if self._stopping:
                 return
+            proc = self.proc
+            dead = proc is not None and proc.poll() is not None
             # 没人看的时候不折腾：锁屏/断连时 DDA 可能本来就不吐帧，
             # 这时候反复重启只会刷屏。等客户端接入时再补救。
             if not self.has_client:
+                # 但「抓屏进程已经退出」必须留一行证据（2026-11-20 加）：
+                # 以前这里静默 continue，日志里只剩一路 0.0 fps，事后完全
+                # 查不出是抓屏死了还是在等客户端——11-20 凌晨那次就是这样
+                # 查了半天。只在状态变化时打一次，不会刷屏。
+                if dead and not self._idle_dead_reported:
+                    self._idle_dead_reported = True
+                    print("[capture] 抓屏进程已退出（返回码 %s），当前没有客户端，"
+                          "等下次接入时再重抓" % proc.returncode, flush=True)
                 continue
             now = time.time()
-            proc = self.proc
-            if proc is not None and proc.poll() is not None:
+            if dead:
                 reason = "ffmpeg 退出了（返回码 %s）" % proc.returncode
             elif now - self.last_frame_ts > STALL_HARD_SECONDS:
                 reason = "%.1f 秒没有新帧" % (now - self.last_frame_ts)
@@ -678,10 +690,15 @@ class Capture:
         healthy = self._healthy()
         # 接进来的时候画面就是死的（上一轮重排显示器留下的烂摊子）：
         # 立刻重抓，别让客户端一直等 SPS 等到超时、然后无限重连。
+        #
+        # 这里必须**同步**重抓，不能开个线程就返回（2026-11-20 修）：
+        # 旧实现是异步的，_handle 于是紧接着把**上一次那条死流**的 SPS/PPS
+        # 发给客户端，几秒后 _spawn 把 epoch 加一，发送循环看到 epoch 变了
+        # 又会「主动断开让平板重连」——刚接上的那一轮必被踢，用户看到的是
+        # 连上→黑屏→又断开。同步之后，spawn 已经把 self.sps 清空、epoch 也
+        # 已经加过，_handle 接下来等的是**新流**的 SPS，epoch 也不会再变。
         if not healthy and not self._stopping:
-            threading.Thread(
-                target=self._recover,
-                args=("客户端接入时画面已经是死的",), daemon=True).start()
+            self._recover("客户端接入时画面已经是死的")
 
     def detach_client(self):
         with self.cond:

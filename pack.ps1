@@ -21,13 +21,13 @@ if (-not (Test-Path $py)) {
     throw "找不到打包环境 .build-venv\Scripts\python.exe"
 }
 
-Write-Host '[1/3] PyInstaller 打包…' -ForegroundColor Cyan
+Write-Host '[1/4] PyInstaller 打包…' -ForegroundColor Cyan
 & $py -m PyInstaller PenPad.spec --noconfirm --clean
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller 失败（退出码 $LASTEXITCODE）"
 }
 
-Write-Host '[2/3] 清理重复的 ffmpeg DLL…' -ForegroundColor Cyan
+Write-Host '[2/4] 清理重复的 ffmpeg DLL…' -ForegroundColor Cyan
 $internal = Join-Path $root 'dist\PenPad\_internal'
 $dupes = @(
     'avcodec-63.dll', 'avfilter-12.dll', 'avformat-63.dll',
@@ -43,7 +43,14 @@ foreach ($name in $dupes) {
 }
 Write-Host ("      释放 " + [math]::Round($freed / 1MB, 1) + " MB")
 
-Write-Host '[3/3] 检查产物…' -ForegroundColor Cyan
+# 第三方组件总表放**包根**：PyInstaller 的 datas 只能落到 _internal 里，
+# 而用户打开 dist\PenPad 第一眼看到的是 PenPad.exe，NOTICES 得在那旁边。
+$distRoot = Join-Path $root 'dist\PenPad'
+if (Test-Path $distRoot) {
+    Copy-Item (Join-Path $root 'THIRD-PARTY-NOTICES.md') (Join-Path $distRoot 'THIRD-PARTY-NOTICES.md') -Force
+}
+
+Write-Host '[3/4] 检查产物…' -ForegroundColor Cyan
 $dist = Join-Path $root 'dist\PenPad'
 $sum = (Get-ChildItem $dist -Recurse -File | Measure-Object Length -Sum)
 Write-Host ("      总大小 " + [math]::Round($sum.Sum / 1MB, 1) + " MB，" + $sum.Count + " 个文件")
@@ -54,6 +61,19 @@ $checks = @(
     @{ path = 'dist\PenPad\_internal\vendor\ffmpeg-slim\LICENSE.txt'; desc = 'LGPL 许可证' },
     @{ path = 'dist\PenPad\_internal\vendor\ffmpeg-slim\BUILD.txt'; desc = '构建说明/源码出处' },
     @{ path = 'dist\PenPad\_internal\wintab\wintab32.dll'; desc = '虚拟数位板' },
+    # MIT 要求保留版权声明：许可证文本必须和 DLL 一起进包。
+    @{ path = 'dist\PenPad\_internal\wintab\LICENSE-pain-studio-mask.txt'; desc = 'wintab MIT 许可证' },
+    @{ path = 'dist\PenPad\_internal\wintab\SOURCE.txt'; desc = 'wintab 来源说明' },
+    @{ path = 'dist\PenPad\THIRD-PARTY-NOTICES.md'; desc = '第三方组件总表' },
+    # 许可证汇总目录：任何一个缺了都算分发不合规。
+    @{ path = 'dist\PenPad\_internal\licenses\ffmpeg-LGPL-2.1.txt'; desc = 'ffmpeg LGPL 全文' },
+    @{ path = 'dist\PenPad\_internal\licenses\cryptography-LICENSE.APACHE'; desc = 'cryptography Apache-2.0' },
+    @{ path = 'dist\PenPad\_internal\licenses\cryptography-LICENSE.BSD'; desc = 'cryptography BSD-3' },
+    @{ path = 'dist\PenPad\_internal\licenses\cffi-LICENSE'; desc = 'cffi MIT' },
+    @{ path = 'dist\PenPad\_internal\licenses\segno-LICENSE'; desc = 'segno BSD' },
+    @{ path = 'dist\PenPad\_internal\licenses\PyInstaller-COPYING.txt'; desc = 'PyInstaller bootloader 例外条款' },
+    @{ path = 'dist\PenPad\_internal\licenses\Python-PSF-LICENSE.txt'; desc = 'CPython 许可证' },
+    @{ path = 'dist\PenPad\_internal\licenses\setuptools-LICENSE'; desc = 'setuptools MIT' },
     @{ path = 'dist\PenPad\_internal\docs\manual.html'; desc = '内置说明书' }
 )
 $bad = 0
@@ -74,6 +94,13 @@ if ($gpl) {
     $bad++
 } else {
     Write-Host '      OK  没有 GPL 组件' -ForegroundColor Green
+}
+
+Write-Host '[4/4] 核对 ffmpeg 配置与 BUILD.txt…' -ForegroundColor Cyan
+& $py tools\ffbuild\check_ffmpeg_config.py
+if ($LASTEXITCODE -ne 0) {
+    Write-Host '      BUILD.txt 的 configure 参数和二进制对不上，重新构建会让「源码可复现」变成假话' -ForegroundColor Red
+    $bad++
 }
 
 Write-Host ''

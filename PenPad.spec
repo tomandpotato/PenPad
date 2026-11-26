@@ -16,6 +16,16 @@ a = Analysis(
         # 虽然更新，但没编进这个 rc 枚举，用它连启动探测都过不了。
         # 一定要带上 LICENSE.txt——LGPL 要求随分发附带许可证全文。
         ('vendor/ffmpeg-slim/*', 'vendor/ffmpeg-slim'),
+        # 第三方许可证汇总目录。分发时**必须**随包附带：
+        # ffmpeg 是 LGPL、wintab 是 MIT、cryptography 是 Apache-2.0/BSD、
+        # cffi/segno/setuptools 是 MIT 或 BSD、PyInstaller 的 bootloader 是
+        # GPL-2.0 + 例外条款。这几个许可证全都要求「随分发附带声明」。
+        # 每个文件的内容与出处见 THIRD-PARTY-NOTICES.md。
+        ('licenses/*', 'licenses'),
+        # MIT 明确要求保留版权声明：wintab 的许可证和来源说明必须进包，
+        # 只放 DLL 不放许可证等于没满足 MIT 第 1 条。
+        ('wintab/LICENSE-pain-studio-mask.txt', 'wintab'),
+        ('wintab/SOURCE.txt', 'wintab'),
         # 内置电子说明书：程序里「说明书」按钮 / F1 打开 docs/manual.html
         ('docs/manual.html', 'docs'),
     ],

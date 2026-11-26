@@ -8,6 +8,67 @@
 
 ---
 
+## 2026-11-20 更新（06:15，P4 合规收口：包里真的缺许可证）
+
+上一轮 11-17 说的「P4 ✅」只做对了一半：ffmpeg 那段是合规的，但**分发包实际缺文件**。
+这次是把包拆开一个文件一个文件对出来的，不是看文档。
+
+**查出来的四个真缺口：**
+
+| 缺什么 | 谁要求的 | 现在 |
+|---|---|---|
+| `wintab/LICENSE-pain-studio-mask.txt` + `SOURCE.txt` 没进包 | MIT 第 1 条「保留版权声明」 | spec datas 补上，`_internal/wintab/` 下齐了 |
+| `cffi`（MIT）、`segno`（BSD）、`PyInstaller` bootloader（GPL-2.0+例外）没有任何许可证进包 | 三个许可证各自的附带义务 | 新建 `licenses/` 目录，8 份全文 + README 进包 |
+| `THIRD-PARTY-NOTICES.md` 只讲了 ffmpeg 和 wintab，P3 引入的 cryptography/cffi/segno 一个字没提 | 文档必须覆盖全部第三方 | 重写，8 个组件逐个列版本/许可/包内位置 |
+| `BUILD.txt` 的 configure 参数和 `ffmpeg.exe -version` 对不上（少 `wrapped_avframe` 两处、少四组单引号） | LGPL 的「源码可复现」 | 逐字对齐，并写了核对方法 |
+
+**怎么改的：**
+
+- 新增 `licenses/`：ffmpeg-LGPL-2.1 / cryptography APACHE+BSD / cffi / segno / PyInstaller-COPYING / Python-PSF / setuptools，各带出处（见 `licenses/README.md`）
+- `PenPad.spec` datas 加 `('licenses/*','licenses')` + wintab 两份 + 不再指望 datas 把 NOTICES 放到包根
+- `pack.ps1` 检查项从 6 条加到 **17 条**（含 8 份许可证、wintab 两份、NOTICES、GPL 组件扫描），并把 NOTICES 复制到 `dist\PenPad\` 根目录
+- `vendor/ffmpeg-slim/apply-link-patch.sh`：那唯一一处源码改动（`OBJS += aom_film_grain.o`）原来是散文描述，现在是个幂等脚本
+- `penpad.spec` 的 `pack.ps1` 踩到一个坑：**UTF-8 无 BOM 的 ps1 会被 PowerShell 5.1 按 GBK 读**，中文全变乱码、引号被吃掉、语法检查直接崩。加 BOM 解决
+
+**实测（重新打包后）：**
+
+```
+总大小 44.1 MB，1026 个文件
+OK  ×17（许可证全在、没有 GPL 组件）
+```
+
+包内抽查：`_internal/licenses/` 8 份 + README、`_internal/wintab/` 有 MIT 许可证、
+`dist/PenPad/THIRD-PARTY-NOTICES.md` 在包根、`_internal/vendor/` 只有 `ffmpeg-slim`（无 152MB 的 lgpl 对照版）。
+`ffmpeg.exe` configuration 里 `--enable-gpl`/`--enable-version3` 都没有，`-encoders` 里没有 libx264/libx265。
+
+**新增自动核对**：`tools/ffbuild/check_ffmpeg_config.py`，现在是 `pack.ps1` 的第 4 步。
+它把 BUILD.txt 的 configure 段连成一行，和 `ffmpeg.exe -version` 的 `configuration:` 行逐字比对，
+不一致就让打包失败。这条以前是「手工确认」，实际上就是没人确认——所以才会漂移两个月没人发现。
+（写脚本时自己先踩了一坑：BUILD.txt 里 `./configure \` 后面那个**孤立的续行反斜杠**会被当成一个空参数，
+ 拼出多一个空格，于是我一度以为文档还是不对。脚本里显式跳过这种行才行。）
+
+**体量变大是 P3 的账，不是这次的**：24.2 MB → 44.1 MB 主要是 cryptography 的 Rust 扩展（`_cffi_backend` + `cryptography` 那套 .pyd）。
+
+**还没做**：git 提交（这条 shell 的 PATH 上依然没有 git）。改动文件：
+`PenPad.spec`、`pack.ps1`、`THIRD-PARTY-NOTICES.md`、`licenses/`（9 个新文件）、`vendor/ffmpeg-slim/BUILD.txt`、`vendor/ffmpeg-slim/apply-link-patch.sh`
+
+---
+
+## 2026-11-20 更新（06:00，调试插件第一次真正用起来）
+
+- **「虚拟屏 0.0 fps」的真因找到了，不是抓屏坏**：这轮 debug 通道可用之后一条一条验过——手动跑 app 那条 ffmpeg 命令 **2 秒出 9.9MB**，ddagrab output 0/1 都能抓，服务起来是 **85~107 fps**。所以 11-19 04:30 记的「虚拟屏抓不到画面」是**误判**。
+- **真 bug**：Capture._watchdog 里 `if not self.has_client: continue`，没有客户端时**抓屏进程退出后永远没人管**——日志只剩一路 0.0 fps，连一行原因都没有（11-20 04:38~04:43 那五分多钟就是这样，事后完全查不出）。复现：服务跑着 → 杀掉它的 ffmpeg → 8 秒内 fps 掉到 0 并**永久停在那里**。
+  - 修法：无客户端时也看进程死活，死了**只报一次**（`[capture] 抓屏进程已退出（返回码 X），当前没有客户端，等下次接入时再重抓`），重抓成功后自动复位。不重抓——锁屏/无客户端时 DDA 本来就可能不吐帧。
+  - 顺带那个「客户端接入时画面已经是死的 → 重抓」原来是**异步**的，于是 _handle 紧接着把**上一次那条死流**的 SPS/PPS 发出去，2 秒后 _spawn 把 epoch 加一，发送循环又「主动断开让平板重连」——**刚接上必被踢一轮**。现在改成**同步重抓**：spawn 先把 sps 清空、epoch 加完，_handle 等的是新流的 SPS，不再有假断开。
+  - 复测（同一场景）：修前 = 客户端拿到 stale SPS → 3 秒后被 reset；修后 = 服务先重抓（约 3.2s），再发 SPS，客户端 **298 帧/3s 一路不断**。
+- **P3「加密通道里跑满帧」已验**（没有平板也能验）：新增 [test_stream_probe.py](test_stream_probe.py)，冒充客户端按真实协议连 127.0.0.1:8767：
+  - TLS 模式：**TLS1.3、握手 5~28ms、指纹与 32:A6…02:B4 逐字节一致、99.2~99.4 fps / 39.7Mbps / 3 秒 4 个 IDR**
+  - `--plain` 模式（模拟旧版明文平板）：同样 99 fps；**注意它要等满 2 秒**——那是 _gate_connection 的 MSG_PEEK 探测窗口，旧平板什么都不先发
+- **调试通道实测**（debugpy 1.8.22）：launch/attach、断点、continue/step、threads/stack/scopes/variables、evaluate 全通；这台机器只有 Python 能调，lldb-dap / gdb / dlv / node 都不在 PATH。
+- **没做**：git 提交——这条受限 shell 里 **PATH 上没有 git**（node、rustc 也一样），改动只在工作区，回头在有 git 的终端里 `git add penpad_h264.py STATE.md test_stream_probe.py` 提交一下。
+
+---
+
 ## 2026-11-19 更新
 
 - **平板「↻ 刷新连接」按钮**：右上角第三个按钮（`buildRefreshButton` / `manualRefresh`）。点一下 = 关 socket + 立刻重连，**不重建 Surface**。真机实测：点击到重连日志相隔 **2ms**，画面 1~2 秒恢复；刷新后 2 秒内不弹「连不上电脑」清单
@@ -83,8 +144,8 @@
     - WiFi 侧连接先过 TLS 才要配对码（`[tls] 加密通道就绪` → `[auth] 要求配对码`）
     - **测试时重新生成了 PC 证书**：现在指纹是 `32:A6:14:5F…49:D2:02:B4`，
       旧的 `59:C2:68:20…` 作废（平板上的旧信任已清）
-    - **没验到**：加密通道里跑满帧（这台机器的虚拟屏当前抓不到画面，`0.0 fps`，
-      与 TLS 无关）；「信任新指纹」按钮路径；中间人模拟
+    - **没验到**（2026-11-20 更新：满帧那条已经验过了，见上面 2026-11-20 那节）：
+      「信任新指纹」按钮路径；中间人模拟
   - **还没做**：重打 Inno 安装包（把 v7 APK 和 44MB 的新 exe 封进去）、界面显示指纹
   - **已知风险**：8769 配对页仍是 HTTP（里面带配对码），已在文档写明「扫码只在 USB 直连时做」；
     旧 APK（v6 及以前）在 WiFi 上会被新电脑端拒绝（USB 直连不受影响）
