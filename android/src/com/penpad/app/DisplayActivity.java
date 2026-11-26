@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.os.Bundle;
 import android.text.InputType;
@@ -1037,6 +1039,16 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
 
     private MediaCodec configureCodec(int width, int height, int fps, Surface target,
                                       byte[] sps, byte[] pps) throws IOException {
+        // 硬解直出 SurfaceView：YUV 直接进 Surface，GPU 内部转 RGB，零 CPU 拷贝。
+        // 这是 Moonlight 的做法，也是延迟最低的路径。
+        //
+        // 解码器不能写死："c2.qti.avc.decoder" 是高通的代号，麒麟（OMX.hisi.*）、
+        // 联发科、三星上都不存在。写死的结果是悄悄掉进 c2.android 软件解码——
+        // 1080p@100 软解一定跟不上，用户看到的就是幻灯片。
+        // 所以这里扫一遍系统里的 H.264 解码器，挑厂商硬件，软件只做兜底。
+        MediaCodec mc = createBestAvcDecoder();
+        String codecName = mc.getName();
+
         MediaFormat format = MediaFormat.createVideoFormat("video/avc", width, height);
 
         // 显式给参数集。只靠码流里的 SPS/PPS，部分高通硬解器会解出色度错乱（整屏绿）。
@@ -1047,34 +1059,25 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
             Log.w(TAG, "set csd failed: " + e.getMessage());
         }
 
-        // 硬解支持低延迟模式：打开后解码器不会攒帧再吐，直接一帧一帧往外送。
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        // KEY_LOW_LATENCY 不是所有解码器都认：华为麒麟的 OMX 解码器收到这个键
+        // 直接在 configure 阶段返回 0x80001001（OMX_ErrorUndefined），整条流起不来。
+        // 只对已知支持它的解码器（高通 c2 / AOSP 软解）开，别拿厂商解码器赌。
+        boolean supportsLowLatency = codecName.startsWith("c2.qti")
+                || codecName.startsWith("c2.android");
+        if (supportsLowLatency
+                && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
             try {
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
                 Log.i(TAG, "KEY_LOW_LATENCY enabled");
             } catch (Exception e) {
                 Log.w(TAG, "low latency not supported: " + e.getMessage());
             }
+        } else {
+            Log.i(TAG, "skip KEY_LOW_LATENCY for " + codecName);
         }
         // 告诉解码器目标帧率，它按这个节奏工作，少缓冲。
         trySet(format, MediaFormat.KEY_OPERATING_RATE, fps);
         trySet(format, MediaFormat.KEY_PRIORITY, 0);
-
-        MediaCodec mc;
-        // 硬解直出 SurfaceView：YUV 直接进 Surface，GPU 内部转 RGB，零 CPU 拷贝。
-        // 这是 Moonlight 的做法，也是延迟最低的路径。
-        try {
-            mc = MediaCodec.createByCodecName("c2.qti.avc.decoder");
-            Log.i(TAG, "using hardware decoder (c2.qti.avc.decoder)");
-        } catch (Exception e) {
-            Log.w(TAG, "hardware decoder unavailable: " + e.getMessage());
-            try {
-                mc = MediaCodec.createByCodecName("c2.android.avc.decoder");
-                Log.i(TAG, "fallback to software decoder");
-            } catch (Exception e2) {
-                mc = MediaCodec.createDecoderByType("video/avc");
-            }
-        }
 
         mc.setCallback(new MediaCodec.Callback() {
             @Override
@@ -1139,6 +1142,46 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         }
         Log.i(TAG, "decoder: " + mc.getName());
         return mc;
+    }
+
+    /**
+     * 扫一遍系统的 H.264 解码器，厂商硬件优先，软件兜底。
+     *
+     * 判定「软件」只看名字前缀（c2.android. / OMX.google.），因为
+     * 厂商的 OMX 解码器（如 OMX.hisi.video.decoder.avc）在华为、联发科上
+     * 都是这个名字规律；用 isHardwareAccelerated() 反而在旧 OMX 组件上
+     * 常报 false，会把真硬解漏掉。
+     */
+    private MediaCodec createBestAvcDecoder() throws IOException {
+        MediaCodecInfo software = null;
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            for (MediaCodecInfo ci : list.getCodecInfos()) {
+                if (ci.isEncoder()) continue;
+                boolean avc = false;
+                for (String t : ci.getSupportedTypes()) {
+                    if ("video/avc".equalsIgnoreCase(t)) { avc = true; break; }
+                }
+                if (!avc) continue;
+                String name = ci.getName();
+                boolean sw = name.startsWith("c2.android.")
+                        || name.startsWith("OMX.google.")
+                        || name.startsWith("c2.android");
+                if (!sw) {
+                    Log.i(TAG, "pick hardware decoder: " + name);
+                    return MediaCodec.createByCodecName(name);
+                }
+                if (software == null) software = ci;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "codec scan failed: " + e.getMessage());
+        }
+        if (software != null) {
+            Log.i(TAG, "no vendor h264 decoder, fallback to software: " + software.getName());
+            return MediaCodec.createByCodecName(software.getName());
+        }
+        Log.i(TAG, "fallback to createDecoderByType(video/avc)");
+        return MediaCodec.createDecoderByType("video/avc");
     }
 
     private void trySet(MediaFormat f, String key, int value) {

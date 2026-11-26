@@ -36,7 +36,7 @@ PC: ddagrab(DXGI) → NVENC/AMF/QSV → H.264 Annex-B → TCP 8767
 
 ## 已知限制（别看漏）
 
-- 安卓端硬解优先高通 `c2.qti.avc.decoder`，非高通机型可能黑屏（正在加兜底）
+- 安卓端会扫系统里的 H.264 解码器，厂商硬解优先（高通 `c2.qti`、麒麟 `OMX.hisi` 等），扫不到才退回软件解码；软件解码在 1080p 下会明显掉帧
 - 笔采样被限制在约 62.5Hz（Windows 注入 API 的节流限制），快速画线会有棱角
 - 副屏模式依赖第三方 VDD 驱动，驱动没起来时需要手动重建虚拟屏
 - 不支持音频、剪贴板、文件拖拽；仅支持 Windows 主机
@@ -47,7 +47,8 @@ PC: ddagrab(DXGI) → NVENC/AMF/QSV → H.264 Annex-B → TCP 8767
 
 | 机型 | 连接 | 压感 | 备注 |
 |---|---|---|---|
-| （待填，见 issue 模板里的设备报告） | | | |
+| 联想小新 Pad（ZUI，高通） | ✅ USB 共享网络 | ✅ | 主力开发机，73~82ms 数据出自这里 |
+| 华为 nova 7 Pro 5G（JER-AN10，麒麟 985 / Android 12） | ✅ WiFi 或 adb reverse | ❌ 无笔 | 2026-11-19 实测：硬解 `OMX.hisi.video.decoder.avc` 正常，1080p@60 稳定、无积压；60Hz 屏，建议 `fps=60` |
 
 ## 许可
 

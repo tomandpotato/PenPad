@@ -22,6 +22,8 @@
 - **帧堆积（延迟被焊死到 2.8 秒）已修**：发送端按 pts 卡节奏 + 回执积压哨兵 + 平板侧
   「帧到得太密」检测；`BACKLOG_MAX` 3 → 0。实测同样的全屏闪屏压力下延迟 21~36ms 不动
 - `kill_penpad.ps1` 加了按端口兜底（CIM 被权限挡住时以前会「没有旧实例」却还占着 8767）
+- **解码兜底（2026-11-19 20:28）**：APK 不再写死 `c2.qti.avc.decoder`，改为扫 `MediaCodecList` 挑厂商硬解（高通 `c2.qti`、麒麟 `OMX.hisi` 等），软件只做兜底。顺带发现 `KEY_LOW_LATENCY` 会让麒麟 OMX 解码器 configure 直接失败（0x80001001），已改成只对 `c2.qti` / `c2.android` 设置
+- **新设备兼容性实测（华为 nova 7 Pro / JER-AN10 / 麒麟 985 / Android 12）**：硬解 `OMX.hisi.video.decoder.avc` 可用，1080p@60 稳定 60fps、队列 0~1 帧，端到端内部指标 `[lat]` 中位 **23.9ms**（p95 38.3ms）；屏幕只有 60Hz，跑 100fps 没意义；无手写笔（`PEN_ONLY` 自动退回手指）。APK versionCode 3
 - **移动端内核级调研**（[MOBILE-LATENCY-KERNEL.md](MOBILE-LATENCY-KERNEL.md)）：解码线程已 `nice=-19`、合成已 `HWC DEVICE` 直出，**内核级没有余量**；真正没做的是 App 从没调 `surface.setFrameRate()`，系统 `DynFPS` + 内容检测可能把面板降到 90/60/30。不用 root，改一行
 
 ---
