@@ -12,6 +12,7 @@ PenPad H.264 服务端 —— 突破 JPEG 天花板
 """
 import collections
 import os
+import secrets
 import socket
 import struct
 import subprocess
@@ -92,19 +93,12 @@ PEN_MAP_TO_TARGET = True
 # 发货包里只放 slim 那份。GPL 版那条路在打包版（frozen）里被掐掉了：
 # 哪天 slim 丢了，程序宁可报错，也不许静默退到 GPL 二进制——
 # 那会变成"卖的是违反 GPL 的货"，这条坑记在 NEXT.md 里。
-_FFMPEG_SLIM = os.path.join(HERE, "vendor", "ffmpeg-slim", "ffmpeg.exe")
 _FFMPEG_LGPL = os.path.join(HERE, "vendor", "ffmpeg-lgpl", "ffmpeg.exe")
 _FFMPEG_GPL = os.path.join(
     HERE, "vendor", "imageio_ffmpeg", "binaries",
     "ffmpeg-win-x86_64-v9.0.2.exe",
 )
-
-_FFMPEG_CANDIDATES = [_FFMPEG_SLIM, _FFMPEG_LGPL]
-if not getattr(sys, "frozen", False):
-    # 只有源码运行时才允许那条 GPL 后路，打包版一律不认
-    _FFMPEG_CANDIDATES.append(_FFMPEG_GPL)
-
-FFMPEG = next((p for p in _FFMPEG_CANDIDATES if os.path.isfile(p)), "")
+FFMPEG = _FFMPEG_LGPL if os.path.isfile(_FFMPEG_LGPL) else _FFMPEG_GPL
 CREATE_NO_WINDOW = 0x08000000
 
 # 命令行 --encoder nvenc|amf|qsv|mf-hw|mf-sw 可以强制指定，跳过探测。
@@ -137,12 +131,7 @@ def load_token():
                 return saved
     except Exception:
         pass
-    # 以前用 secrets.choice —— 它顺手把 hashlib 拖进来，hashlib 又拖进
-    # _hashlib.pyd + libcrypto-3.dll（4.9MB）。这个配对码不是密码学密钥，
-    # 只要不可猜、不重复就够了，所以直接吃 os.urandom。
-    # 32 个字符取自 256 个整数，整除，没有取模偏差。
-    raw = "".join(_TOKEN_ALPHABET[b % len(_TOKEN_ALPHABET)]
-                  for b in os.urandom(8))
+    raw = "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(8))
     token = raw[:4] + "-" + raw[4:]
     try:
         with open(TOKEN_FILE, "w", encoding="utf-8") as f:
@@ -193,10 +182,8 @@ def _read_line(conn, limit=256):
         buf += chunk
     return buf.split(b"\n", 1)[0].decode("ascii", "replace").strip()
 
-# ---------- 笔注入（独立模块，只有 ctypes）----------
-# 以前是 from server import PenInjector，那会把 server.py 头顶的 mss / PIL /
-# websockets / numpy 全拽进来，打包时白背 38MB。
-from pen_injector import PenInjector  # noqa: E402
+# ---------- 复用 server.py 的笔注入 ----------
+from server import PenInjector  # noqa: E402
 import psm_bridge  # noqa: E402
 import discovery  # noqa: E402
 import encoder  # noqa: E402
@@ -215,16 +202,7 @@ def iter_nals(stream, chunk_size=65536):
     """
     buf = bytearray()
     while True:
-        # read1：有多少读多少，不攒满 64KB 再返回。
-        #
-        # read(n) 会一直阻塞到凑够 n 字节 —— 实测「每 10ms 到 1KB」的管道上
-        # read(65536) 要等 691ms 才返回第一块，read1 只要 17ms。也就是说
-        # 这个缓冲的延迟 = 64KB / 当前码率：
-        #   48KB/帧（动态画面） → 约 13ms
-        #    2KB/帧（静止画面） → 约 320ms
-        # 而且它发生在「发送时刻」之前，[lat] 那条端到端永远量不到它。
-        chunk = (stream.read1(chunk_size)
-                 if hasattr(stream, "read1") else stream.read(chunk_size))
+        chunk = stream.read(chunk_size)
         if not chunk:
             break
         buf.extend(chunk)
@@ -439,7 +417,7 @@ class Capture:
             "-fflags", "nobuffer",
             "-flags", "+low_delay",
             "-f", "lavfi", "-i", src,
-        ] + self.encoder.args(FPS, BITRATE, KEYINT, capture=True) + [
+        ] + self.encoder.args(FPS, BITRATE, KEYINT) + [
             "-aud", "1",              # 每帧前插 AUD，用来可靠切分帧边界
             # 显式声明色彩：不写的话 SPS 里的 VUI 可能带奇怪的默认值，
             # 解码端按错的标准解释色度平面就会整屏发绿。
@@ -448,11 +426,10 @@ class Capture:
             "-color_trc", "bt709",
             "-color_range", "tv",
             "-profile:v", "high",
-            # 输出不经缓冲：AVIO 默认在内存里攒 32KB 再 write。
-            # 码率高时每帧 50KB 会自然溢出，但**静止画面只剩 2KB/帧**，
-            # 要攒十几帧才吐一次——那时你一动，先看见的是一串旧帧。
-            # direct 让每个包直接落到管道上，flush 保证不留在库缓冲里。
-            # 这一段在 sent_at 之前，[lat] 那条端到端量不到它。
+            # 输出不经缓冲：AVIO 默认在内存里攒 32KB 再 write。静止画面每帧只有
+            # 2KB，要攒十几帧才吐一次——那时你一动，先看见的是一串旧帧。
+            # direct 让每个包直接落到管道，flush 保证不留库缓冲。
+            # 注意：这段在 sent_at 之前，[lat] 那个端到端指标量不到它。
             "-flush_packets", "1",
             "-avioflags", "direct",
             "-f", "h264", "-",
@@ -1323,10 +1300,6 @@ def main():
     print("=" * 62)
     print("  PenPad H.264 就绪  (%dfps, %s, ddagrab/DXGI)"
           % (FPS, BITRATE))
-    # 一眼看出跑的是哪一版：有这行的才是「加了反压 + read1」的修复版。
-    # 窗口里看不到日志的话，日志在同目录的 penpad-server.log。
-    print("  [cfg] 队列上限 %d 帧 · 读帧 read1 · 编码器 %s"
-          % (BACKLOG_MAX, os.path.basename(FFMPEG)))
     if mon:
         print("  画面来源：%s %dx%d%s"
               % (mon["device"], mon["w"], mon["h"],

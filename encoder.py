@@ -32,7 +32,7 @@ CACHE_FILE = os.path.join(HERE, "encoder.json")
 CREATE_NO_WINDOW = 0x08000000
 
 # 探测逻辑改了就把这个数字 +1，旧缓存自动失效。
-PROBE_VERSION = 3
+PROBE_VERSION = 2
 
 
 # ============================================================
@@ -46,18 +46,15 @@ def _nvenc_args(fps, bitrate, keyint):
     return [
         "-c:v", "h264_nvenc",
         "-preset", "p4",        # p1 太快画质最差，p4 对 1080p 依然实时
-        # ll -> ull：2026-11-18 01:56 实测（latency/pipeline_probe.py），
-        # 在「ddagrab 出帧 -> Python 收到」这段上 p90 24.2 -> 20.5ms、最大 41.6 -> 36.2ms。
-        # ull 不管画质只压延迟，画质损失在 1080p 串流上察觉不到。
+        # ll -> ull：2026-11-18 实测，抓屏→Python 收到这段 p90 24.2 -> 20.5ms。
+        # ull 只压延迟不管画质，1080p 串流上画质损失察觉不到。
         "-tune", "ull",
         # 这两个是关键：-delay 默认 INT_MAX（攒帧），
         # -zerolatency 默认 false，-tune ll 不会自动打开它们。
         "-zerolatency", "1",
         "-delay", "0",
-        # cbr_ld_hq = "Constant bitrate, low delay, high quality"，
-        # NVIDIA 给游戏串流专门做的低延迟 CBR 模式。普通 cbr 的码控
-        # 会先攒几帧再平滑分配，cbr_ld_hq 是逐帧即时出的。
-        # （ffmpeg -h encoder=h264_nvenc 里能看到这个值）
+        # cbr_ld_hq = Constant bitrate, low delay, high quality。普通 cbr 的码控
+        # 会先攒几帧再平滑分配；cbr_ld_hq 逐帧即时出（ffmpeg -h encoder=h264_nvenc 可查）。
         "-rc", "cbr_ld_hq",
         "-b:v", bitrate,
         "-maxrate", bitrate,
@@ -65,9 +62,8 @@ def _nvenc_args(fps, bitrate, keyint):
         # Sunshine 的算法：bitrate / framerate，给 1M 正好是 1.5 帧。
         "-bufsize", "1M",
         "-rc-lookahead", "0",
-        # 并发 surface 数。默认 0=auto（驱动自己定，往往给 4~8 个），
-        # 每个 surface 都是一帧的流水线深度。设 1 逼驱动单帧进出，
-        # 同一次实测里延迟尾部也跟着降了（p90 24.2 -> 20.5ms）。
+        # 并发 surface 数。默认 0=auto（驱动往往给 4~8 个），每个 surface 都是
+        # 一帧流水线深度。设 1 逼驱动单帧进出，延迟尾部跟着降。
         "-surfaces", "1",
         "-g", str(keyint),
         "-keyint_min", str(keyint),
@@ -106,7 +102,7 @@ def _qsv_args(fps, bitrate, keyint):
     ]
 
 
-def _mf_args(fps, bitrate, keyint, hw=True, capture=False):
+def _mf_args(fps, bitrate, keyint, hw=True):
     # Media Foundation 的参数比原生编码器少得多，它能调的只有这些。
     args = ["-c:v", "h264_mf"]
     if hw:
@@ -116,13 +112,6 @@ def _mf_args(fps, bitrate, keyint, hw=True, capture=False):
         "-b:v", bitrate,
         "-g", str(keyint),
     ]
-    if capture:
-        # 抓屏那一路喂进来的是 D3D11 硬件帧，而 h264_mf 只吃软件 nv12。
-        # ffmpeg 自己会尝试插自动转换，但在我们裁剪过的构建里那一步会失败
-        # （auto_scale 不支持 d3d11 → nv12）。这里显式写死下载 + 转格式。
-        # 只在真实抓屏时加：探测用的是 lavfi color（软件帧），
-        # 对软件帧跑 hwdownload 会直接报错。
-        args += ["-vf", "hwdownload,format=bgra,format=nv12"]
     return args
 
 
@@ -146,12 +135,8 @@ class Encoder:
         self.label = label
         self._args_fn = args_fn
 
-    def args(self, fps, bitrate, keyint, capture=False):
-        try:
-            return self._args_fn(fps, bitrate, keyint, capture=capture)
-        except TypeError:
-            # nvenc / amf / qsv 三家不需要这个开关
-            return self._args_fn(fps, bitrate, keyint)
+    def args(self, fps, bitrate, keyint):
+        return self._args_fn(fps, bitrate, keyint)
 
     def __str__(self):
         return "%s（%s）" % (self.label, self.code)
