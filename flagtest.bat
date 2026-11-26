@@ -11,7 +11,7 @@ if %errorLevel% neq 0 (
 
 cd /d "%~dp0"
 
-set PY="C:\Users\wo tm call110\AppData\Local\Programs\Python\Python311\python.exe"
+set PY="%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
 if not exist %PY% set PY=python
 
 echo ============================================
