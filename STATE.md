@@ -27,7 +27,7 @@
 - **移动端内核级调研**（[MOBILE-LATENCY-KERNEL.md](MOBILE-LATENCY-KERNEL.md)）：解码线程已 `nice=-19`、合成已 `HWC DEVICE` 直出，**内核级没有余量**；真正没做的是 App 从没调 `surface.setFrameRate()`，系统 `DynFPS` + 内容检测可能把面板降到 90/60/30。不用 root，改一行
 - **P1 收口（2026-11-19 晚）**：三件事，PC 证书按老大的意思跳过
   - **APK 正式签名**：`android/release.keystore`（RSA 4096，`OU=Release`，SHA-256 `6209b6a5…e6be520`），口令在本机 `android/keystore.properties`，两个都被 gitignore。`build.ps1` 检测到口令文件就自动走 release 签名，`-Debug` 可强制旧行为；每次构建顺手同步 `version.py` 的 APK 版本号。**平板上旧的 debug 签名版必须先卸载**，覆盖装会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`
-  - **安装包**：`installer/`（Inno Setup 7）。用户级装到 `%LOCALAPPDATA%\Programs\PenPad`，带 APK、放行 8767/8768/8769、可选开机自启、`first-run.ps1` 五项检查。`dist-installer/PenPad-Setup-1.4.0.exe` 编译通过（11.6MB，SHA-256 `BF1608EE…238A191E`）；本会话沙箱写不了 AppData/注册表，完整安装流程要在真实桌面验一次
+  - **安装包**：`installer/`（Inno Setup 7）。用户级装到 `%LOCALAPPDATA%\Programs\PenPad`，带 APK、放行 8767/8768/8769、可选开机自启、`first-run.ps1` 五项检查。`dist-installer/PenPad-Setup-1.4.0.exe` 编译通过（11.6MB，SHA-256 `58D108C7…6F6622BC`）；本会话沙箱写不了 AppData/注册表，完整安装流程要在真实桌面验一次
   - **版本检查**：`version.py`（唯一版本源）+ `update_check.py`；界面底部显示版本、新增「检查更新」按钮，有新版变黄不弹窗。默认 `UPDATE_FEED_URL` 为空 = 不联网，只提示 + 打开下载页，不做静默自替换
   - **没做**：PC 代码签名（证书要钱，SmartScreen 仍会弹「未知发布者」）；静默自动更新
 
