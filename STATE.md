@@ -43,6 +43,26 @@
 **唯一能终结这件事的**：`latency/README.md` 那套四层方案（相机定标），
 `g2g_probe.py` 已经自测过（假视频 15 帧 → 62.50ms，准）。还没在真机上跑。
 
+### 新增一条实测（2026-11-18 01:53，`latency/pipeline_probe.py`）
+
+用 `showinfo` 的 ddagrab PTS 对 `iter_aus` 收帧时刻，量「抓屏出帧 → Python 拿到」：
+
+| 场景 | ddagrab 真实出帧 | 编码输出 |
+|---|---|---|
+| 副屏静止 | **~43 fps** | 100 fps（补帧） |
+| 副屏有动画 | **~65 fps** | 100 fps（补帧） |
+
+**虚拟屏设的是 1920x1200@100，但 DWM 实际只合成 60~65 次/秒。**
+编码器那 100fps 里约 35~40% 是补出来的重复帧。
+
+含义：
+- 「一顿一顿」有物理下限——画面本来就只有 60~65fps 在更新，编码到 100 改变不了它
+- 补帧不占多少带宽（重复帧编码后很小），但**别指望调高 FPS 能变流畅**
+- 这条要验证「@100 到底有没有生效」，值得单独查 VDD 的当前模式
+
+> 工具限制记一下：`ffmpeg-slim` 没编 `showinfo` filter，`ffmpeg-lgpl` 又不认 `cbr_ld_hq`，
+> 所以探针用 lgpl + `-rc cbr` 跑（rc 模式对编码延迟影响很小）。
+
 ## 三、已经解决的坑（别再当新问题查）
 
 | 日期 | 问题 | 真因 / 修法 |
@@ -55,6 +75,8 @@
 | 11-17 | GUI 未响应 | `setup_tunnel` 线程里直接写 Tk 控件；改 `_post()` 排队 |
 | 11-18 | 延迟 0.45 秒 | 抓屏队列积压；`BACKLOG_MAX=3` 反压 + `releaseOutputBuffer(true)` |
 | 11-18 | 「停一会儿再动，第一下特别拖」 | AVIO 攒 32KB 才写；`-flush_packets 1 -avioflags direct` |
+| 11-18 | **跑错包**：一直跑 `dist_new`（00:45 打包），缺 00:59 才加的 3 个参数 | 改用源码直跑 / `dist_v3`。判定方法：日志 `[ffmpeg]` 那行必须同时有 `-rc cbr_ld_hq`、`-flush_packets 1`、`-avioflags direct` |
+| 11-18 | 从 DSH 受限 shell 起的进程笔注入 err=5 | 换 danger-full-access 后正常；日志出现 `[inject] PT_PEN 就绪` 即真可用 |
 
 ## 四、还没做的（按代价从低到高）
 
