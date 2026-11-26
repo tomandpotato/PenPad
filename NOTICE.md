@@ -1,5 +1,11 @@
 # NOTICE
 
+## 版权
+
+Copyright (C) 2026 tomandpotato
+
+本项目以 [GPL-3.0](LICENSE) 发布。下面两条是 GPL 之外单独写的边界：商标不在授权范围内，第三方组件的许可证各自归各家。
+
 ## 商标
 
 PenPad 的名称与图标**不属于** GPL-3.0 授权范围。
