@@ -1,0 +1,94 @@
+# STATE —— 唯一口径的当前状态
+
+> 这份文件是**所有会话共用的唯一真相**。别的文档可以旧、可以局部错，
+> 冲突时以这里为准。改完东西请更新这里（日期 + 一行），不要只留在聊天里。
+>
+> 建立：2026-11-18 01:40（清了 23 个编程区会话之后）
+> 项目根：`H:\编程区\tablet-pad`
+
+---
+
+## 一句话
+
+**「免驱动的安卓数位屏」已经能用了**：USB 直连出画面、压感笔能画、副屏能开、
+延迟从 0.45 秒压到 80ms 量级、GUI 不再未响应。
+**卡住的地方不是功能，是延迟数字的口径混乱和产物版本太多。**
+
+---
+
+## 一、现在真正能跑的东西
+
+| 模块 | 文件 | 状态 |
+|---|---|---|
+| PC 端服务 | `penpad_h264.py`（源码直跑，或 `dist_v3\PenPad\PenPad.exe`） | ✅ 可用 |
+| 编码 | `encoder.py` + `vendor/ffmpeg-slim`（自编 7.1.1，2.38MB） | ✅ nvenc 实测可用 |
+| 笔注入 | `pen_injector.py`（Windows Ink `InjectSyntheticPointerInput`） | ✅ 压感/倾斜/擦除都通 |
+| 平板端 | `android/PenPad.apk`（62KB，2026-11-18 00:59 编译） | ✅ 可用 |
+| 启动器 | `PenPad.pyw`（Canvas 自绘 v2 界面） | ✅ 已修未响应 |
+| 副屏 | `displays.py` + 第三方 VDD 驱动 | ✅ 真机验收过 |
+| 开机自启 | `start_silent.vbs` → `run_penpad_hidden.ps1` | ✅ 不弹 UAC |
+
+## 二、延迟：三套数字，别混着用
+
+| 口径 | 值 | 从哪来 | 覆盖范围 |
+|---|---|---|---|
+| `[lat]` 日志 | **17~20ms** | `penpad.log` 23:58，4536 帧回执 | 只量 `sendall` → 平板 `releaseOutputBuffer` |
+| 代码逐段估算 | **34~46ms** | `LATENCY.md` 1:30 那版 | 抓屏 5 + 编码 8 + AUD 11.4 + 传输 0.5 + 解码 8 + vsync 5 |
+| 毫秒时钟实测 | **73~82ms** | `NEXT.md` 00:53（三处修复后） | 截屏开始时刻 → 平板玻璃上看到 |
+| 修复前对照 | 451 / 464ms | 同上，更早 | 抓屏队列积压 bug 未修时 |
+
+**结论：`17ms` 不是标称延迟，只是最后一段。真实体感在 34~82ms 之间，
+两个数差 2 倍的原因是「抓屏相位 + DWM 合成 + AVIO/管道」这段没有监控点。**
+
+**唯一能终结这件事的**：`latency/README.md` 那套四层方案（相机定标），
+`g2g_probe.py` 已经自测过（假视频 15 帧 → 62.50ms，准）。还没在真机上跑。
+
+## 三、已经解决的坑（别再当新问题查）
+
+| 日期 | 问题 | 真因 / 修法 |
+|---|---|---|
+| 11-15 | 平板画面粉绿/花屏 | PC 端切流丢 NAL；不是平板/芯片问题 |
+| 11-15 | 硬解一帧不输出 | 高通硬解不认 `ImageReader`，只认 SurfaceView |
+| 11-16 | 笔 `err=5` | DSH 受限令牌 / 低完整性；**正常桌面进程不需要管理员** |
+| 11-16 | 快速甩笔出「n 字」 | `dwTime` 毫秒撞车；节流只跳 move + APK 只丢 move |
+| 11-17 | 重新排列显示器 → 平板冻帧 | DXGI Access Lost，ddagrab 不重建；已加看门狗 + 重解析 |
+| 11-17 | GUI 未响应 | `setup_tunnel` 线程里直接写 Tk 控件；改 `_post()` 排队 |
+| 11-18 | 延迟 0.45 秒 | 抓屏队列积压；`BACKLOG_MAX=3` 反压 + `releaseOutputBuffer(true)` |
+| 11-18 | 「停一会儿再动，第一下特别拖」 | AVIO 攒 32KB 才写；`-flush_packets 1 -avioflags direct` |
+
+## 四、还没做的（按代价从低到高）
+
+1. **相机定标测一次真延迟** —— 脚本已就位，需要人拍 240fps 视频。**先做这个，否则后面所有优化都是盲调。**
+2. **NVIDIA Fast Sync** —— 0 行代码，可能一帧（120Hz 下 ~8ms）。
+3. **抓屏帧率 100 → 120** —— 一行常量（`FPS=100`，`penpad_h264.py:33`），约 1.5ms。
+4. **`iter_aus` 的 AUD 等待** —— 固定 +10~11.4ms，砍它要改两端协议（块长度 + 直喂 MediaCodec）。
+5. **`InkOverlay` 光圈 → 本地墨迹** —— 不砍延迟，但「飘」的体感立刻消失。纯 Java，最安全。
+6. **副屏自动建/删** —— 驱动 DLL 里有 `\\.\pipe\MTTVirtualDisplayPipe`，脚本已下到 `vdd-setup/scripts/`。
+7. 低延迟解码变体 / 分辨率降档 —— 各有 2~3ms，有绿屏风险。
+
+## 五、产物版本现状（这是「统一不了」的核心原因之一）
+
+```
+dist/          59M   旧（全量 ffmpeg）
+dist_old/      59M   旧
+dist_new/      28M   瘦身后第一版
+dist_v3/       27M   ← 现在应该用这个（switch_v3.bat 指向它）
+versions/      v1.0-h264-hw / v1.1-60fps / v1.2-pre-slim-223MB
+```
+
+四个 dist + 三个手工版本目录，**没有 git**。
+每次「回滚」都是拷文件，每次「备份」都是再拷一份 —— 这就是不同会话互相踩的原因。
+建议（未执行）：`git init` + `.gitignore` 排掉 `dist*/`、`versions/`、`*.png`、`*.yuv`、`ffmpeg-lgpl*`，
+只跟踪源码与文档，然后打 tag `v1.3`。
+
+## 六、文档分工（谁管什么，别再重复写）
+
+| 文档 | 管什么 | 注意 |
+|---|---|---|
+| **STATE.md（本文件）** | 唯一状态口径 | 每次改完更新 |
+| [DECISIONS.md](DECISIONS.md) | 已定/已否的架构决定 | 新会话先读，别重开已否方案 |
+| [NEXT.md](NEXT.md) | 待办与踩坑记录（历史最全） | 长，按日期读 |
+| [LATENCY.md](LATENCY.md) | 延迟逐段拆解 + 优化菜单 | 抬头「34~46ms」是逐段估算，不是实测 |
+| [latency/README.md](latency/README.md) | 延迟怎么验（四层方案） | 真数靠这个 |
+| [SECOND-SCREEN.md](SECOND-SCREEN.md) | 副屏（VDD）全套 | 已验收 |
+| [STYLUS-RESEARCH.md](STYLUS-RESEARCH.md) | 笔输入调研 + n 字根因 | 动笔之前先看 |

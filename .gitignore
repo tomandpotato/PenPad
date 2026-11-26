@@ -1,0 +1,71 @@
+# PenPad —— 只跟源码与文档，产物一律不进仓
+# 建立 2026-11-18，起因见 STATE.md 第五节 / DECISIONS.md C6
+
+# ---- 分发产物 ----
+/dist/
+/dist_old/
+/dist_new/
+/dist_v3/
+/versions/
+/build/
+/build_debug/
+/build_new/
+/build_pack/
+__pycache__/
+*.pyc
+
+# ---- 第三方大依赖（pip 装回来，或按文档下载）----
+/vendor/
+/.build-venv/
+/tools/
+/ffmpeg-lgpl/
+*.zip
+*.7z
+*.tar.gz
+
+# ---- 二进制媒体 / 抓帧数据 ----
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.gif
+*.yuv
+*.raw
+*.h264
+*.h265
+*.mp4
+*.mkv
+*.wav
+*.mp3
+
+# ---- 运行态 ----
+*.log
+*.err
+*.jsonl
+/token.txt
+/latency/out/
+
+# ---- 证书 / 私钥 / 签名 ----
+*.cer
+*.pfx
+*.p12
+*.keystore
+*.jks
+
+# ---- 安卓编译产物（源码在 android/src、android/res、android/jni 里）----
+/android/build/
+/android/classes/
+/android/classes2/
+/android/dexout/
+/android/gen/
+/android/*.apk
+/android/*.apk.*
+
+# ---- 副屏驱动工具本体（脚本和配置保留）----
+/psm/release/
+/psm/target/
+/vdd-setup/nefcon/
+/vdd-setup/x86/
+
+# ---- 临时调试截图 ----
+/_*.png

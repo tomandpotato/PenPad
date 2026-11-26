@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Pen Pressure Monitor</title>
+<style>
+  body { background:#111; color:#eee; font-family:Consolas,monospace; margin:0; padding:20px; }
+  #big { font-size:64px; font-weight:bold; color:#4af; }
+  .row { margin:6px 0; font-size:20px; }
+  canvas { border:2px solid #444; margin-top:16px; background:#000; }
+  .hint { color:#888; font-size:14px; margin-top:10px; }
+</style>
+</head>
+<body>
+  <div>PRESSURE: <span id="big">0.000</span></div>
+  <div class="row">tiltX: <span id="tx">0</span>  tiltY: <span id="ty">0</span></div>
+  <div class="row">pointerType: <span id="pt">-</span></div>
+  <div class="row">x/y: <span id="xy">-</span></div>
+  <div class="hint">用笔在这块黑板上画——上面的数字会跟着压力变。如果一直是 0.000，说明压力根本没到系统。</div>
+  <canvas id="c" width="900" height="500"></canvas>
+  <script>
+    const c = document.getElementById('c');
+    const ctx = c.getContext('2d');
+    let drawing = false;
+    let last = null;
+    c.addEventListener('pointerdown', e => {
+      drawing = true; last = [e.offsetX, e.offsetY];
+      ctx.beginPath(); ctx.moveTo(e.offsetX, e.offsetY);
+      e.preventDefault();
+    });
+    c.addEventListener('pointermove', e => {
+      const p = e.pressure || 0;
+      document.getElementById('big').textContent = p.toFixed(3);
+      document.getElementById('tx').textContent = (e.tiltX || 0);
+      document.getElementById('ty').textContent = (e.tiltY || 0);
+      document.getElementById('pt').textContent = e.pointerType;
+      document.getElementById('xy').textContent = Math.round(e.offsetX) + ', ' + Math.round(e.offsetY);
+      if (drawing) {
+        ctx.lineWidth = 1 + p * 30;
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = '#4af';
+        ctx.lineTo(e.offsetX, e.offsetY);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(e.offsetX, e.offsetY);
+      }
+      e.preventDefault();
+    });
+    c.addEventListener('pointerup', e => { drawing = false; e.preventDefault(); });
+  </script>
+</body>
+</html>

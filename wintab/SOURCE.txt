@@ -1,0 +1,6 @@
+﻿wintab32.dll 来自 pain-studio-mask（MIT）
+https://github.com/stopperw/pain-studio-mask
+版本：v0.1.0 release（wintab32.zip，x86_64）
+
+psm.json 是它的配置：in_ext = 屏幕像素×1000，sys_ext = 屏幕像素。
+install_wintab.ps1 会按当前屏幕重写这个文件。

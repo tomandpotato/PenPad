@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><title>PenPad latency flag</title>
+<style>
+  html,body{margin:0;height:100%;background:#101014;color:#eee;font:14px/1.4 Consolas,monospace;overflow:hidden}
+  #wrap{height:100%;display:flex;flex-direction:column}
+  #flag{position:fixed;left:0;top:0;width:100%;height:26vh;display:flex;visibility:hidden;z-index:9}
+  #flag div{flex:1}
+  #flag .b{background:#00e0ff}#flag .w{background:#fff}#flag .r{background:#ff2d2d}
+  #face{flex:1;display:flex;align-items:center;justify-content:center;font-size:22vh;font-weight:700}
+  #hint{position:fixed;right:12px;bottom:8px;opacity:.45;font-size:12px}
+</style>
+<div id=flag><div class=b></div><div class=w></div><div class=r></div></div>
+<div id=wrap><div id=face>0.000</div></div>
+<div id=hint>按下笔尖 / 点击 / 空格 → 顶部闪一条蓝白红 (100ms)，时钟 = performance.now()</div>
+<script>
+const face=document.getElementById('face'), flag=document.getElementById('flag');
+let timer=null;
+function paint(){ face.textContent=(performance.now()/1000).toFixed(3); requestAnimationFrame(paint); }
+requestAnimationFrame(paint);
+function flash(){
+  flag.style.visibility='visible';
+  clearTimeout(timer);
+  timer=setTimeout(()=>{ flag.style.visibility='hidden'; }, 100);
+}
+addEventListener('mousedown', flash);
+addEventListener('pointerdown', e=>{ if(e.pointerType==='pen') flash(); });
+addEventListener('keydown', e=>{ if(e.code==='Space'){ e.preventDefault(); flash(); }});
+</script>

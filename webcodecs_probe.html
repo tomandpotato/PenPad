@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>PenPad 兼容性探测</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 18px; font: 16px/1.55 -apple-system, "Noto Sans SC", sans-serif;
+         background: #14161a; color: #e6e8eb; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  h2 { font-size: 15px; color: #8b95a1; margin: 22px 0 8px; font-weight: 500; }
+  .row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 10px;
+         background: #1b1e24; border-radius: 8px; margin-bottom: 5px; }
+  .row b { font-weight: 500; color: #c6ccd4; }
+  .row span { text-align: right; color: #e6e8eb; word-break: break-all; }
+  .ok span { color: #5ddc8a; }
+  .bad span { color: #ff7b72; }
+  #pad { height: 200px; margin-top: 6px; border: 1.5px dashed #3a4150; border-radius: 12px;
+         display: flex; align-items: center; justify-content: center; color: #6b7480;
+         touch-action: none; user-select: none; background: #181b21; }
+  #pad.done { border-color: #5ddc8a; color: #5ddc8a; }
+  .big { font-size: 26px; font-weight: 600; color: #ffd166; }
+  #sent { margin-top: 14px; font-size: 13px; color: #6b7480; }
+</style>
+</head>
+<body>
+<h1>PenPad 兼容性探测</h1>
+<div id="env"></div>
+
+<h2>1. WebCodecs H.264 硬解</h2>
+<div id="codecs"></div>
+
+<h2>2. 笔压感</h2>
+<div id="pad">用笔在这块区域里划两下</div>
+<div id="ptest"></div>
+<div id="sent"></div>
+
+<script>
+const env = document.getElementById('env');
+const codecsBox = document.getElementById('codecs');
+const report = { env: {}, codecs: [], pen: null, ua: navigator.userAgent, t: Date.now() };
+
+function row(label, value, ok, bucket) {
+  const d = document.createElement('div');
+  d.className = 'row' + (ok === undefined ? '' : (ok ? ' ok' : ' bad'));
+  d.innerHTML = '<b></b><span></span>';
+  d.querySelector('b').textContent = label;
+  d.querySelector('span').textContent = value;
+  if (bucket) bucket.push([label, value]);
+  return d;
+}
+
+const envItems = [];
+env.appendChild(row('安全上下文', window.isSecureContext ? '是' : '否（WebCodecs 会被禁）', window.isSecureContext, envItems));
+const hasWC = 'VideoDecoder' in window;
+env.appendChild(row('WebCodecs', hasWC ? '有' : '没有', hasWC, envItems));
+env.appendChild(row('CPU 线程', String(navigator.hardwareConcurrency), undefined, envItems));
+report.env.items = envItems;
+
+const CODECS = [
+  ['H.264 Baseline  avc1.42E01E', 'avc1.42E01E'],
+  ['H.264 Main      avc1.4D401E', 'avc1.4D401E'],
+  ['H.264 High      avc1.64001F', 'avc1.64001F'],
+  ['VP8             vp8', 'vp8'],
+  ['VP9             vp09.00.10.08', 'vp09.00.10.08'],
+  ['AV1             av01.0.04M.08', 'av01.0.04M.08'],
+  ['H.264 Annex-B 裸流模式', 'ANNEXB'],
+];
+
+function send(tag) {
+  try {
+    const blob = new Blob([JSON.stringify({ tag, report })], { type: 'application/json' });
+    navigator.sendBeacon('/report', blob);
+    document.getElementById('sent').textContent = '已自动回报：' + tag;
+  } catch (e) {
+    document.getElementById('sent').textContent = '回报失败：' + e.message;
+  }
+}
+
+(async () => {
+  if (!hasWC) {
+    codecsBox.appendChild(row('结论', '这个浏览器没有 WebCodecs —— 只能回退老 JPEG 方案', false));
+    send('codecs');
+    return;
+  }
+  for (const [label, codec] of CODECS) {
+    try {
+      const cfg = { codedWidth: 1920, codedHeight: 1200, hardwareAcceleration: 'prefer-hardware' };
+      if (codec === 'ANNEXB') {
+        cfg.codec = 'avc1.42E01E';
+        cfg.avc = { format: 'annexb' };
+      } else {
+        cfg.codec = codec;
+      }
+      const r = await VideoDecoder.isConfigSupported(cfg);
+      codecsBox.appendChild(row(label, r.supported ? '支持 ✓' : '不支持 ✗', r.supported));
+      report.codecs.push({ label, supported: !!r.supported });
+    } catch (e) {
+      codecsBox.appendChild(row(label, '报错：' + e.message, false));
+      report.codecs.push({ label, error: e.message });
+    }
+  }
+  send('codecs');
+})();
+
+// ---- 压感 ----
+const pad = document.getElementById('pad');
+const out = document.getElementById('ptest');
+let n = 0, maxP = 0, lastP = 0, types = new Set(), started = false;
+
+pad.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  if (!started) { started = true; pad.classList.add('done'); pad.textContent = '在划了…'; }
+  pad.setPointerCapture && pad.setPointerCapture(e.pointerId);
+});
+pad.addEventListener('pointermove', (e) => {
+  if (!started) return;
+  e.preventDefault();
+  n++;
+  lastP = e.pressure;
+  maxP = Math.max(maxP, e.pressure);
+  types.add(e.pointerType);
+  out.innerHTML = '';
+  out.appendChild(row('pointerType', [...types].join(' / ')));
+  out.appendChild(row('当前 pressure', lastP.toFixed(3)));
+  const m = document.createElement('div');
+  m.className = 'row';
+  m.innerHTML = '<b>最大 pressure</b><span class="big">' + maxP.toFixed(3) + '</span>';
+  out.appendChild(m);
+  out.appendChild(row('采样数', String(n)));
+});
+pad.addEventListener('pointerup', () => {
+  pad.textContent = '划完了，结果已回报';
+  report.pen = { pointerType: [...types].join('/'), maxPressure: maxP, samples: n };
+  send('pen');
+});
+</script>
+</body>
+</html>

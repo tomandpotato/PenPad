@@ -1,0 +1,12 @@
+target \\.\DISPLAY5 1920x1200 at (1920,0)
+stream 1920x1200@100
+downs=9 ups=9 max_err=0 pass=True
+pen1 (0.00,0.00) expect(0,0) got(0,0) up=True
+pen2 (0.50,0.00) expect(959,0) got(959,0) up=True
+pen3 (1.00,0.00) expect(1919,0) got(1919,0) up=True
+pen4 (0.00,0.50) expect(0,599) got(0,599) up=True
+pen5 (0.50,0.50) expect(959,599) got(959,599) up=True
+pen6 (1.00,0.50) expect(1919,599) got(1919,599) up=True
+pen7 (0.00,1.00) expect(0,1199) got(0,1199) up=True
+pen8 (0.50,1.00) expect(959,1199) got(959,1199) up=True
+pen9 (1.00,1.00) expect(1919,1199) got(1919,1199) up=True

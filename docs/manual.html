@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PenPad 说明书</title>
+<style>
+  :root{
+    --bg:#0e1016; --card:#181b24; --card2:#1e2230; --line:#262b38;
+    --fg:#e8eaf2; --dim:#9aa1b5; --faint:#5d6378; --accent:#5cc8ff;
+    --ok:#43d98a; --warn:#f5b544; --err:#ff6b6b;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--fg);
+    font:15px/1.75 -apple-system,"Segoe UI","Noto Sans SC","Microsoft YaHei",sans-serif;
+  }
+  .wrap{max-width:860px;margin:0 auto;padding:36px 22px 80px}
+  header{border-bottom:1px solid var(--line);padding-bottom:22px;margin-bottom:26px}
+  h1{margin:0 0 6px;font-size:27px;letter-spacing:.5px}
+  h1 em{color:var(--accent);font-style:normal}
+  .sub{color:var(--dim);font-size:14px}
+  nav{
+    display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));
+    gap:8px;margin:22px 0 34px;
+  }
+  nav a{
+    display:block;padding:9px 12px;border:1px solid var(--line);border-radius:10px;
+    color:var(--dim);text-decoration:none;font-size:13.5px;background:var(--card);
+    transition:.15s;
+  }
+  nav a:hover{border-color:var(--accent);color:var(--fg);background:var(--card2)}
+  h2{
+    font-size:19px;margin:44px 0 14px;padding-left:11px;
+    border-left:3px solid var(--accent);line-height:1.3;
+  }
+  h3{font-size:15.5px;margin:22px 0 8px;color:var(--fg)}
+  p,li{color:#c9cedb}
+  code{
+    font-family:"Cascadia Mono",Consolas,monospace;font-size:13px;
+    background:var(--card2);color:#a8d8ff;padding:1.5px 6px;border-radius:5px;
+  }
+  pre{
+    background:var(--card);border:1px solid var(--line);border-radius:12px;
+    padding:14px 16px;overflow-x:auto;font-size:13px;line-height:1.65;
+  }
+  pre code{background:none;padding:0;color:#d8dde8}
+  table{
+    width:100%;border-collapse:collapse;margin:12px 0 18px;font-size:14px;
+    background:var(--card);border-radius:12px;overflow:hidden;
+  }
+  th,td{padding:10px 13px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--dim);font-weight:500;font-size:13px;background:var(--card2)}
+  tr:last-child td{border-bottom:none}
+  .note{
+    background:var(--card);border:1px solid var(--line);border-left:3px solid var(--warn);
+    border-radius:10px;padding:12px 16px;margin:14px 0;font-size:14px;color:#d5dae6;
+  }
+  .note.ok{border-left-color:var(--ok)}
+  ol.steps{counter-reset:step;list-style:none;padding:0}
+  ol.steps>li{
+    counter-increment:step;position:relative;padding:12px 16px 12px 52px;
+    background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:9px;
+  }
+  ol.steps>li::before{
+    content:counter(step);position:absolute;left:14px;top:12px;
+    width:24px;height:24px;border-radius:50%;background:var(--accent);
+    color:#0b1620;font-size:13px;font-weight:700;display:flex;
+    align-items:center;justify-content:center;
+  }
+  footer{margin-top:60px;padding-top:20px;border-top:1px solid var(--line);
+         color:var(--faint);font-size:12.5px}
+  a{color:var(--accent)}
+  @media print{
+    :root{--bg:#fff;--card:#f7f8fa;--card2:#eceef2;--line:#d8dbe2;
+          --fg:#111;--dim:#555;--faint:#888;--accent:#0b6ea8}
+    body{background:#fff}
+    nav{display:none}
+    h2{page-break-after:avoid}
+    pre,table,ol.steps>li{page-break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>PenPad 说明书 <em>v2</em></h1>
+  <div class="sub">把安卓平板变成你的数位屏 · USB 直连 · 画面 H.264 硬解 · 笔走 Windows Ink / Wintab</div>
+</header>
+
+<nav>
+  <a href="#quick">一、五分钟跑起来</a>
+  <a href="#require">二、需要什么</a>
+  <a href="#ui">三、界面说明</a>
+  <a href="#connect">四、连接方式</a>
+  <a href="#pen">五、笔与压感</a>
+  <a href="#second">六、副屏模式</a>
+  <a href="#faq">七、常见问题</a>
+  <a href="#limit">八、已知限制</a>
+  <a href="#license">九、许可</a>
+</nav>
+
+<h2 id="quick">一、五分钟跑起来</h2>
+
+<ol class="steps">
+  <li>
+    <b>电脑端：解压，双击 <code>PenPad.exe</code></b><br>
+    第一次打开可能被 Windows SmartScreen 拦一下（「已保护你的电脑」）——
+    点「<b>更多信息</b>」→「<b>仍要运行</b>」。程序没有买数字签名证书，这属于正常现象，不是报毒。
+  </li>
+  <li>
+    <b>平板端：装 <code>PenPad.apk</code></b><br>
+    用数据线把 <code>PenPad.apk</code> 拷到平板（比如「下载」目录），用平板的文件管理器点开安装。
+    系统会问「是否允许安装未知应用」，允许一次即可。装好后桌面会多一个 PenPad 图标。
+    <div class="note">安装时如果提示「应用未安装 / 包损坏」，先把平板上的旧版本卸载掉再装。</div>
+  </li>
+  <li>
+    <b>连起来：数据线 + USB 共享网络</b><br>
+    线插上后，平板下拉通知栏 → 把「USB 用途」改成「<b>USB 共享网络</b>」（部分机型在
+    <code>设置 → 更多连接 / 连接与共享</code> 里）。电脑会多出一张网络适配器，不用管它。
+    然后电脑上点「<b>开始串流</b>」，平板上点 PenPad 图标，画面应该两秒内出来。
+  </li>
+</ol>
+
+<div class="note ok">
+  <b>第一次用，先点一次「测试笔」。</b>日志里出现「笔注入可用」就说明这台电脑的笔通道是通的；
+  如果显示错误码 <code>5</code>，右键 <code>PenPad.exe</code> →「以管理员身份运行」再试。
+</div>
+
+<h2 id="require">二、需要什么</h2>
+
+<table>
+  <tr><th style="width:130px">项目</th><th>要求</th></tr>
+  <tr><td>系统</td><td>Windows 10 / 11，64 位</td></tr>
+  <tr><td>显卡</td><td>
+    NVIDIA（NVENC）/ AMD（AMF）/ Intel 核显（QSV）<b>任意一种</b>有硬件编码就够。<br>
+    都没有也能跑：会自动回退到软件编码（<code>mf-sw</code>），能出画面、但 CPU 占用会高，不建议长期用。
+  </td></tr>
+  <tr><td>平板</td><td>安卓平板一台（近几年的机型都可以）。iPad 不行。</td></tr>
+  <tr><td>线</td><td>一根能传数据的 USB 线（只能充电的线会认不到）</td></tr>
+  <tr><td>笔</td><td>
+    要压感就得有支持压感的手写笔（比如三星 S Pen 这类）。普通电容笔能用，但画出来是等宽线。
+  </td></tr>
+</table>
+
+<h2 id="ui">三、界面说明</h2>
+
+<p>主界面只有一排按钮和一个日志区，状态灯、帧率、延迟摆在最上面。</p>
+
+<table>
+  <tr><th style="width:130px">按钮 / 区域</th><th>作用</th></tr>
+  <tr><td><b>开始串流 / 停止服务</b></td><td>主按钮。没跑时启动服务，跑起来变成「停止服务」。快捷键 <code>F5</code>。</td></tr>
+  <tr><td><b>副屏 开 / 关</b></td><td>抓虚拟显示器当副屏（详见第六节）。没装虚拟显示器时会提示怎么装。</td></tr>
+  <tr><td><b>在平板上打开</b></td><td>用 adb 直接拉起平板上的 PenPad。只在开了开发者选项 + USB 调试时有效；平时点平板桌面图标就行。</td></tr>
+  <tr><td><b>测试笔</b></td><td>自检笔注入通道。成功写「可用」，失败会给出错误码和下一步。</td></tr>
+  <tr><td><b>修复上网</b></td><td>USB 共享网络偶尔会抢走电脑的默认路由、导致电脑上不了网。点它，用管理员权限把网卡跃点改高。（不是修 PenPad 连不上）</td></tr>
+  <tr><td><b>说明书</b></td><td>就是现在这页。快捷键 <code>F1</code>。</td></tr>
+  <tr><td><b>运行日志</b></td><td>全部 / 警告 / 错误 三档筛选，<code>Ctrl+L</code> 清空。出问题时先看这里。</td></tr>
+</table>
+
+<h2 id="connect">四、连接方式</h2>
+
+<table>
+  <tr><th style="width:150px">方式</th><th>怎么连</th><th>适合谁</th></tr>
+  <tr>
+    <td><b>USB 共享网络</b><br><span style="color:var(--ok)">推荐</span></td>
+    <td>数据线 + 平板开「USB 共享网络」。PC 自动发现平板，<b>不用开发者选项、不用 adb、不用输密码</b>。</td>
+    <td>所有人。延迟最低、最稳。</td>
+  </tr>
+  <tr>
+    <td><b>WiFi 局域网</b></td>
+    <td>电脑和平板在同一个路由器下，平板打开 PenPad，按提示输一次配对码（在程序目录的 <code>token.txt</code> 里，启动日志也会打印）。</td>
+    <td>不想拖线、且接受偶尔卡顿的人。</td>
+  </tr>
+  <tr>
+    <td><b>adb reverse</b></td>
+    <td>给开发者用：<code>adb reverse tcp:8767 tcp:8767</code>，然后平板照样连。</td>
+    <td>需要开 USB 调试的调试场景。</td>
+  </tr>
+</table>
+
+<div class="note">
+  <b>无线不是它的主场。</b>这个程序的设计目标是「USB 直连的数位屏」：USB 下实测画面延迟约
+  <b>19ms</b>、笔事件 1–3ms；WiFi 的抖动会明显放大这个数字。
+</div>
+
+<h2 id="pen">五、笔与压感</h2>
+
+<p>笔事件在 PC 端会同时走两条通道，对应两类画图软件：</p>
+
+<table>
+  <tr><th style="width:130px">通道</th><th>哪些软件用</th><th>怎么配</th></tr>
+  <tr>
+    <td><b>Windows Ink</b></td>
+    <td>Krita、Photoshop、画图、Chrome、以及大部分现代程序</td>
+    <td>什么都不用做，PenPad 默认就注入这条。</td>
+  </tr>
+  <tr>
+    <td><b>Wintab</b></td>
+    <td>Clip Studio Paint、SAI 这类只认 Wintab 的老牌软件</td>
+    <td>在程序目录里用管理员 PowerShell 跑一次安装脚本（见下）。</td>
+  </tr>
+</table>
+
+<p>Wintab 的安装（把引号里换成<b>画图软件的安装目录</b>）：</p>
+
+<pre><code>.\install_wintab.ps1 -App "&lt;画图软件的安装目录&gt;"</code></pre>
+
+<p>装完要<b>完全退出画图软件再重开</b>，然后在软件的数位板设置里选 Wintab。验证：</p>
+
+<pre><code>python wintab_probe.py     # 弹一块小画板，线有粗细就是通了
+python test_wintab_link.py # 命令行自检，最后打印 PASS</code></pre>
+
+<div class="note">
+  <b>两件事要先知道：</b><br>
+  ① <b>画图（mspaint）画出来永远是等宽的</b>——它本身不认压感，不是笔没传过去。<br>
+  ② <b>倾斜只有 Windows Ink 那条有。</b>Wintab 虚拟数位板的协议里没有倾斜，CSP/SAI 这条路只有 x/y/压力。
+</div>
+
+<h2 id="second">六、副屏模式</h2>
+
+<p>普通模式是把主屏（或指定那块屏）镜像到平板。副屏模式是反过来：在系统里假装多出一块显示器，平板显示的其实是那块屏，你把画图软件拖过去，它就变成真正的「第二块手绘屏」。</p>
+
+<ol class="steps">
+  <li>装虚拟显示器（管理员 PowerShell，一次就行）：<br>
+    <code>winget install --id=VirtualDrivers.Virtual-Display-Driver -e</code></li>
+  <li>点界面上的「副屏 开」。日志会显示已经抓到虚拟屏。</li>
+  <li>把画图窗口拖到「屏幕 2」（<code>Win + P</code> 或显示设置里能看到它）。</li>
+</ol>
+
+<div class="note">副屏模式下如果改了显示器排列，服务会自动重新抓屏，最多停几秒。</div>
+
+<h2 id="faq">七、常见问题</h2>
+
+<h3>平板一直黑屏 / 连不上</h3>
+<ul>
+  <li>平板上有没有开「USB 共享网络」？通知栏拉下来看一眼，这一项没开，电脑就发现不了平板。</li>
+  <li>电脑上点「开始串流」了吗？顺序不能反：<b>先开共享网络，再点开始串流</b>。</li>
+  <li>换个 USB 口 / 换根线试。很多线只充电、不传数据。</li>
+  <li>平板上先把 PenPad 关掉重开一次（从最近任务里划掉）。</li>
+</ul>
+
+<h3>画面出来了，但很卡 / 帧率只有十几</h3>
+<ul>
+  <li>看日志里的编码器：出现 <code>mf-sw</code> 说明在用软件编码。这台显卡没有可用硬编，帧率会掉。</li>
+  <li>把画布/软件分辨率降一点，或者用副屏模式只推工作区。</li>
+  <li>WiFi 下卡顿属于正常，换 USB。</li>
+</ul>
+
+<h3>笔点了没反应 / 日志里「错误码 5」</h3>
+<ul>
+  <li>右键 <code>PenPad.exe</code> →「以管理员身份运行」。Windows 不允许普通权限程序模拟全局笔输入。</li>
+  <li>如果管理员也不行，说明有安全软件在拦 —— 试试关掉输入法的「笔划输入」，或者换一台电脑。</li>
+  <li>CSP/SAI 里笔有坐标但没压力：走的是 Wintab 通道没装好，回到第五节。</li>
+</ul>
+
+<h3>电脑上不了网了</h3>
+<ul>
+  <li>USB 共享网络把默认路由抢走了。点界面上的「<b>修复上网</b>」。</li>
+  <li>手动也行（管理员）：<code>netsh interface ipv4 set interface "网卡名" metric=9000</code></li>
+</ul>
+
+<h3>打开程序弹出 SmartScreen</h3>
+<ul>
+  <li>点「更多信息」→「仍要运行」，一次就记住它了。</li>
+  <li>它和「报毒」不是一回事，只是程序没有数字签名。</li>
+</ul>
+
+<h3>WiFi 模式提示要配对码</h3>
+<ul>
+  <li>码在程序目录的 <code>token.txt</code> 里，启动日志里也会打印一行。输一次就存在平板上。</li>
+</ul>
+
+<h3>延迟大约多少</h3>
+<ul>
+  <li>USB 直连时：<b>笔事件到 PC 约 1–3ms，画面返回约 19ms</b>（这台机器实测 100fps 编码）。</li>
+  <li>「笔尖跟手」靠的是平板画面 + 这个延迟的组合。想更跟手，少开点占 GPU 的程序。</li>
+</ul>
+
+<h2 id="limit">八、已知限制</h2>
+
+<table>
+  <tr><th style="width:150px">限制</th><th>说明</th></tr>
+  <tr><td>没有 10ms 以内的画面延迟</td><td>H.264 硬编 + 硬解 + 显示，硬件成本就在 15–20ms 一带，专业数位屏也一样。</td></tr>
+  <tr><td>只支持安卓平板</td><td>iPad / Windows 平板不行。</td></tr>
+  <tr><td>硬件编码依赖显卡</td><td>没有 NVENC/AMF/QSV 的机器会自动软编，能吃但 CPU 高。</td></tr>
+  <tr><td>Wintab 没有倾斜</td><td>协议本身不带，只有 Windows Ink 那条有 tilt。</td></tr>
+  <tr><td>普通电容笔没有压感</td><td>没压感笔就是等宽线，这点在设备上解决不了。</td></tr>
+  <tr><td>拔线要重连</td><td>断开后重新开共享网络、点一下开始串流即可。</td></tr>
+</table>
+
+<h2 id="license">九、许可</h2>
+
+<p>PenPad 使用了以下第三方组件，分发时随包附带许可证：</p>
+
+<table>
+  <tr><th>组件</th><th>许可</th></tr>
+  <tr><td>ffmpeg 7.1.1（自编译最小 LGPL 版，含硬件编码器）</td><td>LGPL v2.1+ · <code>vendor/ffmpeg-slim/LICENSE.txt</code>（构建参数见同目录 <code>BUILD.txt</code>）</td></tr>
+  <tr><td>pain-studio-mask 的虚拟 wintab32.dll</td><td>MIT · <code>wintab/LICENSE-pain-studio-mask.txt</code></td></tr>
+</table>
+
+<div class="note">
+  <b>版本与反馈：</b>本说明书随程序更新。遇到这里没写的情况，把日志区「全部」里最后 20 行发出来，比描述现象有用得多。
+</div>
+
+<footer>
+  PenPad · 平板数位屏 · 本说明书是程序内置文档，可直接用浏览器打开
+</footer>
+
+</div>
+</body>
+</html>
