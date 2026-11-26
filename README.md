@@ -33,7 +33,12 @@ PC: ddagrab(DXGI) → NVENC/AMF/QSV → H.264 Annex-B → TCP 8767
 
 ## 快速开始
 
-1. **装 PC 端**：跑 `PenPad-Setup-x.y.z.exe`（安装包自带平板 APK）
+1. **装 PC 端**，二选一：
+   - **免安装版**（推荐先试）：从 [Releases](https://github.com/tomandpotato/PenPad/releases)
+     下 `PenPad-1.5.0-win64.zip`，解压到任意目录，双击 `PenPad.exe`。
+     绿色版，删掉文件夹就等于卸载，不写注册表。
+   - **安装包**：`PenPad-Setup-1.5.0.exe`——自动配防火墙规则、做首次检查、带卸载入口。
+     安装包不随仓库发布（内有 ffmpeg 二进制），用 `installer/build-installer.ps1` 自己编。
 2. **装平板 App**：把安装目录里 `android\PenPad.apk` 传到平板装上
    （或者电脑上有 adb 时，在「首次设置引导」里按 a 一键装）
 3. **用 USB 线连平板**：平板上打开「USB 共享网络」，再打开 PenPad App
