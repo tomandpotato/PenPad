@@ -33,7 +33,7 @@ VERSION = "1.5.0"
 
 # 配套的平板 APK。versionCode 由 android/build.ps1 每次构建自动 +1，
 # 构建脚本会顺手把这里也改掉，正常不用手填。
-ANDROID_VERSION_CODE = 5
+ANDROID_VERSION_CODE = 6
 ANDROID_VERSION_NAME = "1.0.1"
 
 # 留空 = 不检查更新

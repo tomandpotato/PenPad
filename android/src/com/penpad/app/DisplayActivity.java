@@ -45,6 +45,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * H.264 版显示：MediaCodec 硬解直出 SurfaceView，GPU 内部做 YUV->RGB，零 CPU 拷贝。
@@ -106,6 +107,32 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
     private TextView statusView;
     private volatile Surface surface;
     private volatile MediaCodec codec;
+    /**
+     * 解码器回调线程报上来的异常。回调线程里只做记录，不碰 codec——
+     * MediaCodec 的 stop/configure/start 在它自己的回调线程里调用是未定义行为。
+     * 真正处理在 runSession 的读流线程，那里有完整的 SPS/PPS/Surface 在手。
+     */
+    private volatile MediaCodec.CodecException codecError;
+    /** 非 CodecException 的「解码器已死」信号（IllegalStateException 等）。 */
+    private volatile String codecDeadReason;
+    /** 每次 configureCodec 自增。旧解码器迟到的回调按代际丢掉，别污染新实例。 */
+    private volatile long codecGeneration = 0L;
+    /**
+     * 解码器最近一次「有进展」（发来输入 buffer 或吐出一帧）的时刻。
+     *
+     * 画面卡死但连接还在时，MediaCodec 往往既不报错、也不给输入 buffer：
+     * 从外面看就是「明明连着，就是不动」，用户只能点 ↻。用这个时刻算
+     * 「多久没动静」是唯一不需要协议改动的判据。空闲桌面时根本没有帧进来，
+     * 判据更不会被误触发。
+     */
+    private volatile long lastCodecProgressMs = 0L;
+    /** transient 错误连续次数，有输出就清零。 */
+    private final AtomicInteger transientStreak = new AtomicInteger(0);
+    /** 正在自恢复：第一帧重新上屏后把提示收起来。 */
+    private volatile boolean recovering = false;
+    /** 解码器彻底失效（policy 判 FATAL）：让连接线程给用户看对症的提示。 */
+    private volatile boolean codecFatal = false;
+
     private volatile Socket socket;
     private volatile DataOutputStream out;
     private volatile boolean running = false;
@@ -950,7 +977,12 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
                 final boolean manual = requested
                         || (System.currentTimeMillis() - lastRefreshAt < 2000L);
                 if (running) {
-                    if (manual) {
+                    if (codecFatal) {
+                        // 解码器坏了不是网络问题，别让用户去查数据线、查 USB 共享。
+                        codecFatal = false;
+                        setStatus("解码器异常（可能被其他播放器占用），正在重连…");
+                        Log.w(TAG, "codec fatal, reconnect whole session");
+                    } else if (manual) {
                         Log.i(TAG, "manual refresh -> reconnect now");
                         consecutiveFails = 0;
                         setStatus("正在重新连接…");
@@ -1050,6 +1082,16 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         freeInputs.clear();
         outbox.clear();
         timelineAnchored = false;   // 新会话的 pts 从 0 重来，时间线要重锚
+        // 失败信号一律不带进新会话：否则上一次的残留会让刚建好的解码器
+        // 立刻被判「又坏了」，一路重建到上限，画面反而永远起不来。
+        codecError = null;
+        codecDeadReason = null;
+        lastCodecProgressMs = System.currentTimeMillis();
+        transientStreak.set(0);
+        recovering = false;
+        codecFatal = false;
+        // 本会话已经重建过几次解码器（异常自恢复的预算）
+        int rebuilds = 0;
 
         MediaCodec mc = configureCodec(width, height, fps, target, sps, pps);
         codec = mc;
@@ -1074,6 +1116,53 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
                 in.readFully(scratch, 0, len);
 
                 boolean isKey = (flags & 1) != 0;
+
+                // ---------------- 解码器异常自恢复 ----------------
+                // 三类信号统一在这里判：CodecException（fatal/recoverable/
+                // transient）、IllegalStateException（解码器已死）、以及
+                // 「连着 3 秒没有一点动静」（画面卡死但 socket 还活着）。
+                //
+                // 这个检查必须放在「读下一帧之后、喂帧之前」：读帧是阻塞的，
+                // 放在前面的话解码器坏了也没人发现；放在后面喂帧时才发现，
+                // 这一帧就白丢一个输入 buffer（异步模式吞 buffer = 后面花屏）。
+                if (codecFailurePending()) {
+                    MediaCodec.CodecException err = codecError;
+                    boolean hasErr = (err != null) || (codecDeadReason != null);
+                    CodecRecoveryPolicy.Action action = CodecRecoveryPolicy.decide(
+                            hasErr,
+                            err != null && err.isRecoverable(),
+                            err != null && err.isTransient(),
+                            // MediaCodec 没有 isFatal()：既不可恢复也不 transient
+                            // 就是文档定义的 fatal。
+                            err != null && !err.isRecoverable() && !err.isTransient(),
+                            transientStreak.get(),
+                            rebuilds,
+                            codecNoProgressMs());
+                    if (action == CodecRecoveryPolicy.Action.NONE) {
+                        // 偶发 transient：记一次，继续喂，不惊动用户。
+                        transientStreak.incrementAndGet();
+                        codecError = null;
+                        codecDeadReason = null;
+                    } else if (action == CodecRecoveryPolicy.Action.FATAL) {
+                        String why = takeCodecFailureReason();
+                        codecFatal = true;
+                        throw new IOException("解码器无法自恢复: " + why);
+                    } else {
+                        String why = takeCodecFailureReason();
+                        rebuilds++;
+                        Log.w(TAG, "codec 自恢复 #" + rebuilds + "：" + why);
+                        setStatus("解码器异常，正在自恢复 " + rebuilds + "/"
+                                + CodecRecoveryPolicy.MAX_REBUILDS + "…");
+                        mc = rebuildCodec(mc, width, height, fps, target, sps, pps);
+                        // 新解码器没有参考帧，必须从下一个 IDR 起解，否则
+                        // 直接把 P 帧喂进去只会得到一屏马赛克。
+                        waitingKey = true;
+                        recovering = true;
+                        lastArriveUs = 0;
+                        denseCount = 0;
+                        continue;   // 当前这一帧丢掉，从下一个关键帧重来
+                    }
+                }
 
                 // 第二道积压检测：看「帧到得多密」。
                 //
@@ -1151,6 +1240,16 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
                         mc.queueInputBuffer(index, 0, len, ptsNs / 1000, mfFlags);
                         queued = true;
                     }
+                } catch (MediaCodec.CodecException e) {
+                    // 解码器在 queueInputBuffer 这一侧报错：交给主循环按
+                    // fatal / recoverable / transient 分类处理。
+                    Log.w(TAG, "queueInputBuffer CodecException: " + e.getMessage());
+                    codecError = e;
+                } catch (IllegalStateException e) {
+                    // 「codec not in Executing state」：解码器已经废了，
+                    // 之前只打日志，结果是画面冻住、连接还在、用户只能点 ↻。
+                    Log.w(TAG, "queueInputBuffer IllegalState: " + e.getMessage());
+                    reportCodecDead("queueInputBuffer: " + e.getMessage());
                 } catch (Exception e) {
                     Log.w(TAG, "queueInputBuffer failed: " + e.getMessage());
                 }
@@ -1160,6 +1259,9 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
             }
         } finally {
             codec = null;
+            codecError = null;
+            codecDeadReason = null;
+            recovering = false;
             try { mc.stop(); } catch (Exception ignored) { }
             try { mc.release(); } catch (Exception ignored) { }
             stopWriter();
@@ -1174,6 +1276,74 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
             try { Thread.sleep(50); } catch (InterruptedException ignored) { }
         }
         throw new IOException("no valid surface");
+    }
+
+    /** 这一轮有没有解码器失败信号（怎么处理由 CodecRecoveryPolicy 决定）。 */
+    private boolean codecFailurePending() {
+        return codecError != null
+                || codecDeadReason != null
+                || codecNoProgressMs() >= CodecRecoveryPolicy.STALL_MS;
+    }
+
+    /** 解码器已经多少毫秒没动静了（还没起来的时候返回 0，别一上来就判死）。 */
+    private int codecNoProgressMs() {
+        long last = lastCodecProgressMs;
+        if (last == 0L) {
+            return 0;
+        }
+        long d = System.currentTimeMillis() - last;
+        return d > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) d;
+    }
+
+    /** 解码器有进展就盖个时间戳（只在回调线程和读流线程里调）。 */
+    private void markCodecProgress() {
+        lastCodecProgressMs = System.currentTimeMillis();
+    }
+
+    /** 非 CodecException 的死亡信号（IllegalStateException 等），保留第一条。 */
+    private void reportCodecDead(String reason) {
+        if (codecDeadReason == null) {
+            codecDeadReason = reason;
+        }
+    }
+
+    /** 取走失败原因（并清掉信号），只用于日志和提示。 */
+    private String takeCodecFailureReason() {
+        MediaCodec.CodecException e = codecError;
+        codecError = null;
+        if (e != null) {
+            return "CodecException(code=" + e.getErrorCode() + "): " + e.getMessage();
+        }
+        String dead = codecDeadReason;
+        codecDeadReason = null;
+        if (dead != null) {
+            return dead;
+        }
+        return "解码器 " + codecNoProgressMs() + "ms 无任何动静";
+    }
+
+    /**
+     * 原地换一个解码器：同一个 socket、同一路码流，从下一个 IDR 接着解。
+     *
+     * 为什么不直接断连接重来：重连要走「关 socket → 重新 accept → 重新发
+     * 参数集 → 编码端重开」整条路，用户看到的是画面黑一两秒；而换解码器
+     * 只需要几十毫秒，画面只是停在最后一帧（本来也冻住了）。
+     */
+    private MediaCodec rebuildCodec(MediaCodec old, int width, int height, int fps,
+                                    Surface target, byte[] sps, byte[] pps) throws IOException {
+        // 输入 buffer 队列属于旧实例，必须清空——新实例的 index 是另一套，
+        // 混着用会直接死锁在「等一个永远不会返回的输入 buffer」上。
+        freeInputs.clear();
+        markCodecProgress();
+        transientStreak.set(0);
+        codec = null;
+        if (old != null) {
+            try { old.stop(); } catch (Exception ignored) { }
+            try { old.release(); } catch (Exception ignored) { }
+        }
+        MediaCodec mc = configureCodec(width, height, fps, target, sps, pps);
+        codec = mc;
+        return mc;
     }
 
     private MediaCodec configureCodec(int width, int height, int fps, Surface target,
@@ -1218,15 +1388,32 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         trySet(format, MediaFormat.KEY_OPERATING_RATE, fps);
         trySet(format, MediaFormat.KEY_PRIORITY, 0);
 
+        // 代际：重建解码器之后，旧实例可能还有一两个排队中的回调迟到。
+        // 不认代际的话，旧解码器的一条错误/输入 buffer 会把刚建好的新实例
+        // 一起带坏（输入 buffer index 还是旧实例的，喂进去就是死锁）。
+        final long gen = ++codecGeneration;
         mc.setCallback(new MediaCodec.Callback() {
             @Override
             public void onInputBufferAvailable(MediaCodec c, int index) {
+                if (gen != codecGeneration) return;
+                markCodecProgress();
                 freeInputs.offer(index);
             }
 
             @Override
             public void onOutputBufferAvailable(MediaCodec c, int index,
                                                 MediaCodec.BufferInfo info) {
+                if (gen != codecGeneration) {
+                    try { c.releaseOutputBuffer(index, false); } catch (Exception ignored) { }
+                    return;
+                }
+                // 有输出了：卡死计时和 transient 连击都清零。
+                markCodecProgress();
+                transientStreak.set(0);
+                if (recovering) {
+                    recovering = false;
+                    hideStatus();   // 自恢复成功，不用再留着那句提示
+                }
                 // 直出 Surface：render=true 把帧直接推给 SurfaceView 显示。
                 boolean render = DisplayActivity.this.surface != null
                         && DisplayActivity.this.surface.isValid();
@@ -1250,6 +1437,12 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
                     //
                     // 画画的跟手性 > 节奏完美。宁可偶尔丢一帧，也不能攒延迟。
                     c.releaseOutputBuffer(index, true);
+                } catch (MediaCodec.CodecException e) {
+                    Log.w(TAG, "releaseOutputBuffer CodecException: " + e.getMessage());
+                    codecError = e;
+                } catch (IllegalStateException e) {
+                    Log.w(TAG, "releaseOutputBuffer IllegalState: " + e.getMessage());
+                    reportCodecDead("releaseOutputBuffer: " + e.getMessage());
                 } catch (Exception ignored) { }
 
                 // 回执：把刚上屏那一帧的 pts（毫秒）发回服务端。
@@ -1263,7 +1456,16 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
 
             @Override
             public void onError(MediaCodec c, MediaCodec.CodecException e) {
-                Log.e(TAG, "codec error: " + e.getMessage());
+                if (gen != codecGeneration) {
+                    Log.w(TAG, "stale codec error ignored: " + e.getMessage());
+                    return;
+                }
+                // 这里不在回调线程里动 codec：只把异常交给读流线程，
+                // 由它按 fatal / recoverable / transient 决定重建还是断开。
+                Log.e(TAG, "codec error: recoverable=" + e.isRecoverable()
+                        + " transient=" + e.isTransient()
+                        + " msg=" + e.getMessage());
+                codecError = e;
             }
 
             @Override
