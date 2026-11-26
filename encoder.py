@@ -46,7 +46,10 @@ def _nvenc_args(fps, bitrate, keyint):
     return [
         "-c:v", "h264_nvenc",
         "-preset", "p4",        # p1 太快画质最差，p4 对 1080p 依然实时
-        "-tune", "ll",
+        # ll -> ull：2026-11-18 01:56 实测（latency/pipeline_probe.py），
+        # 在「ddagrab 出帧 -> Python 收到」这段上 p90 24.2 -> 20.5ms、最大 41.6 -> 36.2ms。
+        # ull 不管画质只压延迟，画质损失在 1080p 串流上察觉不到。
+        "-tune", "ull",
         # 这两个是关键：-delay 默认 INT_MAX（攒帧），
         # -zerolatency 默认 false，-tune ll 不会自动打开它们。
         "-zerolatency", "1",
@@ -62,6 +65,10 @@ def _nvenc_args(fps, bitrate, keyint):
         # Sunshine 的算法：bitrate / framerate，给 1M 正好是 1.5 帧。
         "-bufsize", "1M",
         "-rc-lookahead", "0",
+        # 并发 surface 数。默认 0=auto（驱动自己定，往往给 4~8 个），
+        # 每个 surface 都是一帧的流水线深度。设 1 逼驱动单帧进出，
+        # 同一次实测里延迟尾部也跟着降了（p90 24.2 -> 20.5ms）。
+        "-surfaces", "1",
         "-g", str(keyint),
         "-keyint_min", str(keyint),
         "-bf", "0",

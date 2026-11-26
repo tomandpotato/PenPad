@@ -16,15 +16,18 @@ FFMPEG = os.path.join(HERE, "vendor", "ffmpeg-lgpl", "ffmpeg.exe")
 RX = re.compile(r"n:\s*(\d+)\s+pts:\s*(\d+)\s+pts_time:([0-9.]+)")
 
 
-def build_cmd(output_idx, seconds, rc="cbr"):
+def build_cmd(output_idx, seconds, rc="cbr", tune="ll", surfaces=0):
     return [
         FFMPEG, "-hide_banner", "-loglevel", "info",
         "-fflags", "nobuffer", "-flags", "+low_delay",
         "-f", "lavfi", "-i", "ddagrab=output_idx=%d:framerate=100" % output_idx,
         "-vf", "showinfo",
-        "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll",
-        "-zerolatency", "1", "-delay", "0",
+        "-c:v", "h264_nvenc", "-preset", "p4", "-tune", tune,
+        "-zerolatency", "1", "-delay", "0", "-surfaces", str(surfaces),
         "-rc", rc, "-b:v", "40M", "-maxrate", "40M", "-bufsize", "1M",
+        # 关掉补帧：ddagrab 出多少帧就编多少帧，输出帧数 == showinfo 行数，
+        # 才能和 pts 一一配对。补帧时实测 597 输出帧 / 259 输入帧，根本对不齐。
+        "-fps_mode", "passthrough",
         "-rc-lookahead", "0", "-g", "120", "-keyint_min", "120", "-bf", "0", "-aud", "1",
         "-t", str(seconds),
         "-f", "h264", "-",
@@ -37,6 +40,8 @@ def main():
     ap.add_argument("--output-idx", type=int, default=1)
     ap.add_argument("--skip", type=int, default=20)
     ap.add_argument("--rc", default="cbr", help="lgpl 版 ffmpeg 不认 cbr_ld_hq，测量用 cbr 即可")
+    ap.add_argument("--tune", default="ll", help="ll / ull")
+    ap.add_argument("--surfaces", type=int, default=0, help="NVENC 并发 surface 数，0=auto")
     a = ap.parse_args()
 
     if not os.path.isfile(FFMPEG):
@@ -48,7 +53,7 @@ def main():
     # stderr 走文件：走管道时 Python 读线程会丢行（实测 598 帧只读到 275 行 showinfo）
     err_path = os.path.join(HERE, "latency", "_probe_stderr.txt")
     ferr = open(err_path, "wb")
-    p = subprocess.Popen(build_cmd(a.output_idx, a.seconds, a.rc),
+    p = subprocess.Popen(build_cmd(a.output_idx, a.seconds, a.rc, a.tune, a.surfaces),
                          stdout=subprocess.PIPE, stderr=ferr,
                          bufsize=0, cwd=HERE)
 
