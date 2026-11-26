@@ -32,6 +32,7 @@
   - **顺带修掉的两个真问题**：① 程序没关就卸载会留下删不掉的 `PenPad.exe` + `_internal`（PyInstaller 不响应 Restart Manager）→ 安装/卸载前都先 `taskkill /IM PenPad.exe /F /T`；② `first-run.ps1` 加了 `-NoPause`，自动化跑法不再卡在 Read-Host
   - **测试环境注意**：从本工作区路径直接运行 Inno 安装器会 `exit=1` 且不写日志（连官方 Inno Setup 6 安装器也一样），**复制到 `%TEMP%` 再跑就正常**。以后自动化测安装包先复制出来，别以为是产物坏了
   - **版本检查**：`version.py`（唯一版本源）+ `update_check.py`；界面底部显示版本、新增「检查更新」按钮，有新版变黄不弹窗。默认 `UPDATE_FEED_URL` 为空 = 不联网，只提示 + 打开下载页，不做静默自替换
+  - **更新检查实测（21:40）**：本地起 `127.0.0.1:18090` 的 feed（假版本 9.9.9），用 `PENPAD_UPDATE_FEED` 指过去启动打包版 exe，4 秒后底部按钮从「检查更新」变成黄色的「有新版 v9.9.9」，不弹窗、不卡界面。feed 不通/404/坏 JSON 一律静默（`test_update_check.py` 14 项覆盖）
   - **没做**：PC 代码签名（证书要钱，SmartScreen 仍会弹「未知发布者」）；静默自动更新
 
 ---
