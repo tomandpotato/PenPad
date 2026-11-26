@@ -1,0 +1,21 @@
+# PenPad 运行依赖（Windows 10/11 + Python 3.11）
+#
+# 安装：pip install -r requirements.txt
+#
+# segno（二维码）没有列在这里 —— 它已经 vendored 在 third_party/segno，
+# 由 pairing.py 自己把 third_party 加进 sys.path。
+#
+# 注意：这些只是 Python 侧的包。真正跑起来还需要：
+#   · 一块支持硬件编码的 GPU（NVENC / AMF / QSV）
+#   · ffmpeg —— 见 README「从源码运行」，以及 THIRD-PARTY-NOTICES.md
+
+Pillow>=10.0
+mss>=9.0
+websockets>=12.0
+cryptography>=42.0
+
+# ---- 下面这些只有跑实验/基准脚本（bench*.py、penpad_raw.py）才需要 ----
+# numpy
+# opencv-python
+# simplejpeg
+# turbojpeg

@@ -1,5 +1,10 @@
 # PenPad — 把安卓平板变成数位屏
 
+> **Turn an Android tablet into a wired pen display for Windows.**
+> Video is streamed as H.264 over a single USB cable; pressure, tilt and eraser come
+> back to the PC as real Windows Ink / Wintab events (CSP, SAI, Photoshop work out of the box).
+> Free, open source, no dongle, no developer options needed. Measured end-to-end latency: 73–82 ms.
+
 Windows 主机 + 安卓平板，**一根 USB 线**：画面走 H.264，笔的压感 / 倾斜 / 橡皮回传到 PC，
 变成真正的 Windows 笔事件（支持 Windows Ink 与 Wintab，CSP / SAI / PS 都能用）。
 
@@ -42,6 +47,27 @@ PC: ddagrab(DXGI) → NVENC/AMF/QSV → H.264 Annex-B → TCP 8767
 
 > 平板上装过以前测试版的，先卸载再装。旧包是 debug 签名，新包是正式签名，
 > 不能覆盖升级（见 [android/SIGNING.md](android/SIGNING.md)）。
+
+### 从源码运行（开发者路径，不是给普通用户的）
+
+普通用户请用上面的发布包。想自己跑源码，除了 Windows 10/11 + Python 3.11，还要有：
+
+- **一块支持硬件编码的 GPU**（NVENC / AMF / QSV）。软件编码在 1080p 下会明显掉帧。
+- **ffmpeg**。程序按这个顺序找：
+  `vendor/ffmpeg-slim/ffmpeg.exe` → `vendor/ffmpeg-lgpl/ffmpeg.exe` → `vendor/imageio_ffmpeg/...`。
+  发布包里的 slim 版是**唯一实测过**的组合——低延迟参数 `-rc cbr_ld_hq` 要求
+  NVENC SDK 12.2+ 编进构建里，随手换一个全量版大概率在编码器探测阶段就报错。
+  构建参数和许可证见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+
+```powershell
+git clone https://github.com/tomandpotato/PenPad.git
+cd PenPad
+pip install -r requirements.txt
+python PenPad.pyw
+```
+
+平板 APK 是构建产物，不在仓库里：从 [Releases](https://github.com/tomandpotato/PenPad/releases)
+下载，或用 `android/build.ps1` 自己编（需要 Android SDK）。
 
 安装包怎么构建、装到哪里、卸载清什么，见 [installer/README.md](installer/README.md)。
 完整步骤见 [docs/manual.html](docs/manual.html)。
