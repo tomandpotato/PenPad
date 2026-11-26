@@ -7,7 +7,7 @@
 
 ```powershell
 # 1. 改版本号（唯一来源）
-notepad version.py            # VERSION = "1.4.0"
+notepad version.py            # VERSION = "1.5.0"
 
 # 2. 平板 APK（会自动 +1 versionCode 并同步 version.py）
 powershell -NoProfile -ExecutionPolicy Bypass -File android/build.ps1
@@ -68,7 +68,7 @@ powershell -File installer/build-installer.ps1 -SkipExe
 编译成功不等于装得上。最小自测：
 
 1. 双击安装包走完向导 → 桌面/开始菜单快捷方式、卸载注册表键都在
-2. 打开 PenPad，底部显示 `v1.4.0`
+2. 打开 PenPad，底部显示 `v1.5.0`
 3. 开始菜单 →「首次设置引导」→ 五项检查：APK / 虚拟屏 / 防火墙 / adb / 显卡
 4. **不关程序直接卸载** → 程序被结束、目录和快捷方式全清（验证 taskkill 生效）
 5. 卸载后再装一次，确认没有残留挡路
@@ -85,7 +85,7 @@ powershell -File installer/build-installer.ps1 -SkipExe
 
 ```powershell
 $temp = Join-Path $env:TEMP 'PenPad-Setup.exe'
-Copy-Item dist-installer\PenPad-Setup-1.4.0.exe $temp -Force
+Copy-Item dist-installer\PenPad-Setup-1.5.0.exe $temp -Force
 $a = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',
        '/DIR="' + (Join-Path $env:LOCALAPPDATA 'Programs\PenPad') + '"')
 (Start-Process $temp -ArgumentList $a -Wait -PassThru).ExitCode   # 0 = 成功

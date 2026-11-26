@@ -32,7 +32,13 @@ PC: ddagrab(DXGI) → NVENC/AMF/QSV → H.264 Annex-B → TCP 8767
 2. **装平板 App**：把安装目录里 `android\PenPad.apk` 传到平板装上
    （或者电脑上有 adb 时，在「首次设置引导」里按 a 一键装）
 3. **用 USB 线连平板**：平板上打开「USB 共享网络」，再打开 PenPad App
-4. **要当副屏**（可选）：先装 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)
+4. **连不上？** 平板上点右上角 **IP**，手动填电脑地址（电脑 IP 在 PenPad 窗口底栏）。
+   广播被防火墙/AP 隔离吃掉时，这是唯一救命的路
+5. **要当副屏**（可选）：先装 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)
+
+> **电脑上先点一次「体检」**（窗口左下角）。它会把 ffmpeg、硬件编码、
+> 主屏/虚拟屏、adb、端口、防火墙、APK、本机 IP 一次列出来，
+> 少什么直接说缺什么——比对着黑屏猜快得多。
 
 > 平板上装过以前测试版的，先卸载再装。旧包是 debug 签名，新包是正式签名，
 > 不能覆盖升级（见 [android/SIGNING.md](android/SIGNING.md)）。
@@ -42,7 +48,7 @@ PC: ddagrab(DXGI) → NVENC/AMF/QSV → H.264 Annex-B → TCP 8767
 
 ## 版本与更新
 
-- 版本号唯一来源是 [version.py](version.py)，界面底部显示 `v1.4.0`。
+- 版本号唯一来源是 [version.py](version.py)，界面底部显示 `v1.5.0`。
 - 「检查更新」按钮会读 `UPDATE_FEED_URL` 指向的 JSON（示例见
   [docs/update-feed.example.json](docs/update-feed.example.json)）。**默认留空 = 完全不联网。**
 - 只提示「有新版本 + 打开下载页」，不做静默自我替换。

@@ -65,6 +65,12 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
     // （adb reverse 的老路径）。
     private volatile String discoveredHost = null;
     private volatile int discoveredPort = PORT;
+    // 用户手填的电脑地址（右上角「IP」按钮）。非 null 时优先生效，
+    // 广播发现不会把它改回去——填了就是填了，直到用户清空。
+    // 为什么需要它：UDP 广播在跨网段、公司 WiFi 开 AP 隔离、或者
+    // 电脑防火墙吃掉 8768 的时候都收不到，用户只能看到 127.0.0.1。
+    private volatile String manualHost = null;
+    private volatile int manualPort = PORT;
     // 连上之后就锁住发现结果，不让后续广播来回改。
     // 手机常常同时连着 WiFi 和 USB，PC 两张网卡都在广播，不锁的话
     // 地址会一秒一跳，重连时可能从 USB 切到 WiFi，画面就闪。
@@ -166,12 +172,20 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         // 笔尖光圈默认开（它是 0 延迟的锚点），关过的人下次进来还是关的
+        // 手填地址要在建按钮之前读出来——「IP」按钮的透明度按它决定
+        try {
+            manualHost = getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getString(KEY_MANUAL_HOST, null);
+            manualPort = getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getInt(KEY_MANUAL_PORT, PORT);
+        } catch (Exception ignored) { }
         inkOn = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_INK, true);
         inkOverlay.setOverlayEnabled(inkOn);
         Log.i("PenPadInk", "onCreate inkOn=" + inkOn);
         buildInkToggle(root);
         buildHelpButton(root);
         buildRefreshButton(root);
+        buildIpButton(root);
         // 状态提示放最上层，连不上时给用户一句人话
         buildStatusView(root);
         // 屏幕旋转后父容器尺寸会变，必须按新尺寸重算视频矩形；
@@ -193,7 +207,8 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
                 && getPackageManager().hasSystemFeature("android.hardware.stylus");
         Log.i("PenPadInk", "penOnly=" + penOnly);
 
-        setStatus("正在寻找电脑…");
+        setStatus(manualHost == null ? "正在寻找电脑…"
+                : "正在连接手动地址 " + manualHost);
         running = true;
         applyPairIntent(getIntent());
         startDiscovery();
@@ -319,6 +334,121 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         lp.topMargin = dpi(20);
         lp.rightMargin = dpi(132);
         root.addView(b, lp);
+    }
+
+    /**
+     * 右上角第四个按钮：「IP」—— 手填电脑地址。
+     *
+     * 为什么需要：UDP 广播在三种情况下收不到——跨网段、公司/校园 WiFi
+     * 开了 AP 隔离、电脑防火墙把 8768 吃了。那时候 App 永远退回
+     * 127.0.0.1，用户看到的只是「连不上电脑」，没有任何自救手段。
+     * 手填地址是最后一道后门：只要知道电脑 IP，就能连。
+     *
+     * 同样 48dp、同样不抢焦点（抢了 SurfaceView 收不到笔事件）。
+     */
+    private void buildIpButton(FrameLayout root) {
+        TextView b = new TextView(this);
+        b.setText(ICON_IP);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        b.setTextColor(0xCCFFFFFF);
+        b.setGravity(Gravity.CENTER);
+        b.setAlpha(manualHost == null ? 0.35f : 0.85f);
+        b.setBackgroundColor(0x55000000);
+        b.setClickable(true);
+        b.setFocusable(false);
+        b.setFocusableInTouchMode(false);
+        b.setOnClickListener(v -> promptManualHost((TextView) v));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                dpi(48), dpi(48));
+        lp.gravity = Gravity.TOP | Gravity.END;
+        lp.topMargin = dpi(20);
+        lp.rightMargin = dpi(188);
+        root.addView(b, lp);
+    }
+
+    /**
+     * 手填地址对话框。
+     *
+     * 输入格式：_192.168.1.5_ 或 _192.168.1.5:8767_；留空表示恢复自动发现。
+     * 存进 SharedPreferences，下次打开 App 还生效——用户手填过一次，
+     * 就是这台机器的广播不好使，不该每次重开都让他再填一遍。
+     */
+    private void promptManualHost(TextView button) {
+        final EditText input = new EditText(this);
+        input.setHint("例如 192.168.1.5 或 192.168.1.5:8767");
+        input.setText(manualHost == null ? "" : manualHost
+                + (manualPort == PORT ? "" : ":" + manualPort));
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        new AlertDialog.Builder(this)
+                .setTitle("手动指定电脑地址")
+                .setMessage("广播连不上时才需要填。\n"
+                        + "电脑 IP 在 PenPad 窗口底栏看。\n"
+                        + "留空 = 恢复自动发现。")
+                .setView(input)
+                .setPositiveButton("连接", (d, w) -> {
+                    String raw = input.getText().toString().trim();
+                    if (raw.isEmpty()) {
+                        applyManualHost(null, PORT, button);
+                        return;
+                    }
+                    String host = raw;
+                    int port = PORT;
+                    int colon = raw.lastIndexOf(':');
+                    if (colon > 0) {
+                        host = raw.substring(0, colon).trim();
+                        try {
+                            port = Integer.parseInt(raw.substring(colon + 1).trim());
+                        } catch (NumberFormatException e) {
+                            port = PORT;
+                        }
+                    }
+                    if (!looksLikeIp(host)) {
+                        Toast.makeText(this, "地址格式不对：" + raw,
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    applyManualHost(host, port, button);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 只认 IPv4 字面量。用正则而不是 InetAddress，避免一次可能的 DNS 查询。 */
+    private static boolean looksLikeIp(String s) {
+        return s != null && s.matches("^\\d{1,3}(\\.\\d{1,3}){3}$");
+    }
+
+    private void applyManualHost(String host, int port, TextView button) {
+        manualHost = host;
+        manualPort = port;
+        try {
+            android.content.SharedPreferences.Editor e =
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+            if (host == null) {
+                e.remove(KEY_MANUAL_HOST).remove(KEY_MANUAL_PORT);
+            } else {
+                e.putString(KEY_MANUAL_HOST, host);
+                e.putInt(KEY_MANUAL_PORT, port);
+            }
+            e.apply();
+        } catch (Exception ignored) { }
+        if (button != null) {
+            button.setAlpha(host == null ? 0.35f : 0.85f);
+        }
+        if (host == null) {
+            // 清掉手填：回到自动发现，顺便解锁被锁住的地址
+            discoveryLocked = false;
+            consecutiveFails = 0;
+            setStatus("已恢复自动发现，重新寻找电脑…");
+        } else {
+            discoveryLocked = true;
+            setStatus("正在连接 " + host + (port == PORT ? "" : ":" + port) + "…");
+        }
+        // 立刻掐断当前连接，让 connectLoop 用新地址重来
+        refreshRequested = true;
+        closeSession();
+        Toast.makeText(this, host == null ? "已清空手动地址" : "已设为 " + host,
+                Toast.LENGTH_SHORT).show();
     }
 
     /**
@@ -479,6 +609,10 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
     private static final String ICON_INK_OFF = "○";
     // ↻ 刷新连接。用 U+21BB，系统字体一定有，不需要额外图标资源。
     private static final String ICON_REFRESH = "↻";
+    // 手填电脑地址（广播不好使时的后门）
+    private static final String KEY_MANUAL_HOST = "manual_host";
+    private static final String KEY_MANUAL_PORT = "manual_port";
+    private static final String ICON_IP = "IP";
 
     private static boolean isMagic(byte[] m, String s) {
         for (int i = 0; i < 4; i++) {
@@ -781,10 +915,14 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
     private void connectLoop() {
         while (running) {
             try {
-                // 优先用广播发现到的 PC 地址（USB 共享网络 / 局域网都走这条）；
-                // 还没听到广播时退回 localhost，兼容原来 adb reverse 的用法。
-                String host = discoveredHost;
-                int port = discoveredPort;
+                // 优先级：手填 > 广播发现 > localhost（兼容 adb reverse）。
+                // 手填排第一是有意的——用户手填就是广播不好使的时候。
+                String host = manualHost;
+                int port = manualPort;
+                if (host == null) {
+                    host = discoveredHost;
+                    port = discoveredPort;
+                }
                 if (host == null) {
                     host = "127.0.0.1";
                     port = PORT;
@@ -852,7 +990,8 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
             setStatus("连不上电脑\n\n"
                     + "1. 数据线是能传数据的那种吗（不是纯充电线）\n"
                     + "2. 手机上开了「USB 共享网络」吗\n"
-                    + "3. 电脑上的 PenPad 在运行吗");
+                    + "3. 电脑上的 PenPad 在运行吗\n"
+                    + "4. 还不行就点右上角的 IP，手动填电脑地址");
         } else {
             setStatus("连接断开，重试中…");
         }

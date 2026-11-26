@@ -605,8 +605,11 @@ class PenPadApp:
         self._sync_filter_buttons()
 
     def _draw_footer(self):
+        self.buttons["checkup"] = Button(
+            self.d, "checkup", 22, 676, 60, 24, "体检",
+            self.run_checkup, kind="ghost", size=10.5, radius=12)
         self.it["footer"] = self.d.text(
-            22, 690, "v%s · 8767 · 等平板来连" % app_version.VERSION,
+            92, 690, "v%s · 8767 · 等平板来连" % app_version.VERSION,
             10.5, FAINT)
         x = DESIGN_W - 22
         self.buttons["manual"] = Button(
@@ -984,6 +987,155 @@ class PenPadApp:
             self.log_line("说明书已用默认浏览器打开", "dim")
         except Exception as e:
             self.log_line("打开说明书失败：%s" % e, "err")
+
+    # ---------------- 一键体检 ----------------
+    def run_checkup(self):
+        """把「为什么跑不起来」一次性判清楚。
+
+        只读：不装驱动、不改注册表、不写文件。跑在后台线程——
+        编码器探测第一次要真跑几秒 ffmpeg，在主线程会卡成未响应。
+        """
+        b = self.buttons.get("checkup")
+        if b is not None:
+            b.set(label="体检中…", enabled=False)
+        self.log_line("开始体检…", "hi")
+        threading.Thread(target=self._checkup_worker, daemon=True).start()
+
+    def _checkup_worker(self):
+        rows = []          # (级别, 项目, 说明)；级别 ok / warn / err / info
+
+        # 1. ffmpeg + 硬件编码器
+        ffmpeg = ""
+        try:
+            import penpad_h264
+            ffmpeg = penpad_h264.FFMPEG
+        except Exception as e:
+            rows.append(("err", "主程序", "模块导入失败：%s" % e))
+        if ffmpeg:
+            if os.path.isfile(ffmpeg):
+                rows.append(("ok", "ffmpeg", "%s（%d KB）"
+                             % (os.path.basename(ffmpeg),
+                                os.path.getsize(ffmpeg) // 1024)))
+                try:
+                    import encoder
+                    enc = encoder.detect(ffmpeg, log=lambda *a: None)
+                    rows.append(("ok", "硬件编码", str(enc)))
+                except Exception as e:
+                    rows.append(("err", "硬件编码", "探测失败：%s" % str(e)[:150]))
+            else:
+                rows.append(("err", "ffmpeg", "找不到：%s" % ffmpeg))
+
+        # 2. 显示器：主屏必须有，虚拟屏只有副屏模式才需要
+        if displays is None:
+            rows.append(("warn", "显示器", "displays 模块没加载：%s" % _DISPLAYS_ERR))
+        else:
+            try:
+                mons = displays.list_monitors()
+            except Exception as e:
+                mons = []
+                rows.append(("warn", "显示器", "枚举失败：%s" % e))
+            prim = next((m for m in mons if m.get("primary")), None)
+            virt = next((m for m in mons if m.get("virtual")), None)
+            if prim:
+                rows.append(("ok", "主屏", "%dx%d「%s」"
+                             % (prim["w"], prim["h"], prim.get("name", ""))))
+            else:
+                rows.append(("err", "主屏", "一块显示器都没枚举到"))
+            if virt:
+                rows.append(("ok", "虚拟屏（副屏用）", "%dx%d「%s」"
+                             % (virt["w"], virt["h"], virt.get("name", ""))))
+            else:
+                rows.append(("warn", "虚拟屏（副屏用）",
+                             "没装 VDD —— 主屏串流不受影响"))
+
+        # 3. 平板 / adb（没有 adb 不致命，USB 共享网络不走它）
+        serial = None
+        try:
+            serial = self.check_device(quiet=True)
+        except Exception:
+            pass
+        if serial:
+            rows.append(("ok", "平板（adb）", serial))
+        else:
+            rows.append(("warn", "平板（adb）", "没看到设备；走 USB 共享网络可以不装 adb"))
+
+        # 4. 端口
+        if self._port_open():
+            rows.append(("ok", "8767", "已经在监听（服务在跑）"))
+        else:
+            rows.append(("info", "8767", "空闲，点「开始串流」后才会监听"))
+        if self._port_open(8769):
+            rows.append(("warn", "8769", "被别的程序占着，扫码绑定会起不来"))
+
+        # 5. 防火墙（查询不需要管理员）
+        try:
+            r = subprocess.run(
+                ["netsh", "advfirewall", "firewall", "show", "rule",
+                 "name=PenPad Stream TCP 8767"],
+                capture_output=True, text=True, timeout=10,
+                creationflags=CREATE_NO_WINDOW)
+            if "8767" in (r.stdout or ""):
+                rows.append(("ok", "防火墙", "8767 / 8768 / 8769 已放行"))
+            else:
+                rows.append(("warn", "防火墙",
+                             "没找到规则 —— WiFi 连接受影响，USB 不受影响"))
+        except Exception as e:
+            rows.append(("warn", "防火墙", "查不了：%s" % e))
+
+        # 6. 平板 App 的安装包
+        apk = None
+        for p in (os.path.join(HERE, "android", "PenPad.apk"),
+                  os.path.join(getattr(sys, "_MEIPASS", HERE),
+                               "android", "PenPad.apk")):
+            if os.path.isfile(p):
+                apk = p
+                break
+        if apk:
+            rows.append(("ok", "平板 APK", "%s（%d KB）"
+                         % (os.path.basename(apk),
+                            os.path.getsize(apk) // 1024)))
+        else:
+            rows.append(("warn", "平板 APK", "没找到 android\\PenPad.apk"))
+
+        # 7. 本机地址（平板手填 IP 时要用）
+        try:
+            import discovery
+            ips = [ip for ip, _plen in discovery.list_ipv4_networks()
+                   if discovery._is_usable(ip)]
+            if ips:
+                rows.append(("ok", "本机地址", " / ".join(ips)))
+            else:
+                rows.append(("warn", "本机地址", "没找到可用的 IPv4"))
+        except Exception as e:
+            rows.append(("info", "本机地址", "查不了：%s" % e))
+
+        self._post(self._checkup_done, rows)
+
+    def _checkup_done(self, rows):
+        b = self.buttons.get("checkup")
+        if b is not None:
+            b.set(label="体检", enabled=True)
+        mark = {"ok": "OK", "warn": "注意", "err": "缺失", "info": "信息"}
+        tag = {"ok": "ok", "warn": "warn", "err": "err", "info": "dim"}
+        for level, title, detail in rows:
+            self.log_line("[%s] %s：%s" % (mark.get(level, "--"), title, detail),
+                          tag.get(level, "dim"))
+        bad = [r for r in rows if r[0] == "err"]
+        warn = [r for r in rows if r[0] == "warn"]
+        self.log_line("体检结束：%d 项，%d 缺失，%d 要注意"
+                      % (len(rows), len(bad), len(warn)),
+                      "err" if bad else ("warn" if warn else "ok"))
+        if bad or warn:
+            lines = ["%s：%s" % (t, d) for lv, t, d in rows
+                     if lv in ("err", "warn")]
+            messagebox.showwarning(
+                "体检结果",
+                "缺失 %d 项 / 注意 %d 项\n\n%s"
+                % (len(bad), len(warn), "\n".join(lines[:8])),
+                parent=self.root)
+        else:
+            messagebox.showinfo("体检结果", "全部就绪，可以开始串流了。",
+                                parent=self.root)
 
     # ---------------- 版本 / 更新 ----------------
     def _update_idle(self):
