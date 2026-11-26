@@ -98,6 +98,12 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
     private volatile Socket socket;
     private volatile DataOutputStream out;
     private volatile boolean running = false;
+    // 「↻ 刷新」按钮按下的标记。设成 true 之后，连接线程下一次走异常
+    // 分支时会把它当成「用户主动重置」，跳过 1 秒退避和排查清单，直接重连。
+    private volatile boolean refreshRequested = false;
+    // 最近一次按刷新的时刻。刷新后两秒内的任何失败都算「还在重置中」，
+    // 不弹「连不上电脑」清单——否则用户刚点完就看到那段话，以为点坏了。
+    private volatile long lastRefreshAt = 0L;
 
     // 渲染时间线：把服务端的固定步长 pts 锚到本机的 nanoTime 上。
     // SurfaceFlinger 会按这个时间戳 latch，网络到达的抖动就不会直接变成画面顿挫。
@@ -160,6 +166,7 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         Log.i("PenPadInk", "onCreate inkOn=" + inkOn);
         buildInkToggle(root);
         buildHelpButton(root);
+        buildRefreshButton(root);
         // 状态提示放最上层，连不上时给用户一句人话
         buildStatusView(root);
         // 屏幕旋转后父容器尺寸会变，必须按新尺寸重算视频矩形；
@@ -269,6 +276,62 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         // 紧挨着右上角那个 ◎（它自己是 48dp + 20dp 边距）再留 8dp 空隙
         lp.rightMargin = dpi(76);
         root.addView(b, lp);
+    }
+
+    /**
+     * 右上角第三个按钮：↻ 刷新连接。
+     *
+     * 为什么要它：画面卡住、或者 App 自己反复重连却回不来的时候，原来只有
+     * 「杀进程重开」这一条路。而重开 App 会把 Surface 重建一遍，代价不小。
+     * 这个按钮只重置网络会话（关 socket + 重新握手 + 重新要 SPS/PPS），
+     * 不动 Activity、不动 Surface，一两秒就能回来。
+     *
+     * 位置排在「?」左边，同样 48dp，同样不抢焦点——抢了 SurfaceView
+     * 就收不到笔事件了。
+     */
+    private void buildRefreshButton(FrameLayout root) {
+        TextView b = new TextView(this);
+        b.setText(ICON_REFRESH);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        b.setTextColor(0xCCFFFFFF);
+        b.setGravity(Gravity.CENTER);
+        b.setAlpha(0.35f);
+        b.setBackgroundColor(0x55000000);
+        b.setClickable(true);
+        b.setFocusable(false);
+        b.setFocusableInTouchMode(false);
+        b.setOnClickListener(v -> manualRefresh());
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                dpi(48), dpi(48));
+        lp.gravity = Gravity.TOP | Gravity.END;
+        lp.topMargin = dpi(20);
+        lp.rightMargin = dpi(132);
+        root.addView(b, lp);
+    }
+
+    /**
+     * 用户按了 ↻：立刻掐断当前会话并马上重连。
+     *
+     * 三段动作：
+     *   1. 打标记，让连接线程知道这次断开是「人按的」，不是网络故障；
+     *   2. closeSession() 关掉 socket —— 阻塞在 readFully 的线程会立刻
+     *      抛异常醒过来；
+     *   3. interrupt() 打断可能正在退避 sleep 的线程。
+     *
+     * 合并起来的效果：按下去到重新连上，正常在 1 秒以内，
+     * 而且全程不会弹「连不上电脑」那一大段提示。
+     */
+    private void manualRefresh() {
+        refreshRequested = true;
+        lastRefreshAt = System.currentTimeMillis();
+        consecutiveFails = 0;
+        setStatus("正在刷新连接…");
+        Toast.makeText(this, "刷新连接", Toast.LENGTH_SHORT).show();
+        closeSession();
+        Thread t = streamThread;
+        if (t != null) {
+            t.interrupt();
+        }
     }
 
     private float dp(float v) {
@@ -402,6 +465,8 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
     // 开关按钮的两个图标。用文字符号，省得为两像素的图标带一套 drawable。
     private static final String ICON_INK_ON = "◎";
     private static final String ICON_INK_OFF = "○";
+    // ↻ 刷新连接。用 U+21BB，系统字体一定有，不需要额外图标资源。
+    private static final String ICON_REFRESH = "↻";
 
     private static boolean isMagic(byte[] m, String s) {
         for (int i = 0; i < 4; i++) {
@@ -726,18 +791,37 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
                         new BufferedInputStream(s.getInputStream(), 256 * 1024));
                 runSession(in);
             } catch (Exception e) {
+                // 用户按 ↻ 掐断的，和网络自己断的，必须分开处理：
+                // 前者是「我要求重来」，不该弹排查清单、也不该退避等待。
+                final boolean requested = refreshRequested;
+                refreshRequested = false;
+                // 刷新后 2 秒内算同一个「重置动作」的延续，别把它拆成
+                // 一次刷新 + 一次「网络故障」。
+                final boolean manual = requested
+                        || (System.currentTimeMillis() - lastRefreshAt < 2000L);
                 if (running) {
-                    Log.w(TAG, "stream error: " + e.getMessage());
-                    int fails = ++consecutiveFails;
-                    // 连续失败几次才解锁重新发现：一次网络抖动不该把
-                    // 已经锁定的 USB 地址丢掉。
-                    if (fails >= 3) {
-                        discoveryLocked = false;
+                    if (manual) {
+                        Log.i(TAG, "manual refresh -> reconnect now");
                         consecutiveFails = 0;
-                        Log.i(TAG, "discovery unlocked, will re-scan");
+                        setStatus("正在重新连接…");
+                    } else {
+                        Log.w(TAG, "stream error: " + e.getMessage());
+                        int fails = ++consecutiveFails;
+                        // 连续失败几次才解锁重新发现：一次网络抖动不该把
+                        // 已经锁定的 USB 地址丢掉。
+                        if (fails >= 3) {
+                            discoveryLocked = false;
+                            consecutiveFails = 0;
+                            Log.i(TAG, "discovery unlocked, will re-scan");
+                        }
+                        showConnectHint(fails);
+                        // 原来是一整段 sleep(1000)，按刷新键得等满一秒。
+                        // 切成 10 片，每片看一眼有没有新的刷新请求。
+                        for (int i = 0; i < 10 && !refreshRequested; i++) {
+                            try { Thread.sleep(100); }
+                            catch (InterruptedException ignored) { break; }
+                        }
                     }
-                    showConnectHint(fails);
-                    try { Thread.sleep(1000); } catch (InterruptedException ignored) { }
                 }
             } finally {
                 closeSession();

@@ -10,6 +10,8 @@
 
 ## 2026-11-19 更新
 
+- **平板「↻ 刷新连接」按钮**：右上角第三个按钮（`buildRefreshButton` / `manualRefresh`）。点一下 = 关 socket + 立刻重连，**不重建 Surface**。真机实测：点击到重连日志相隔 **2ms**，画面 1~2 秒恢复；刷新后 2 秒内不弹「连不上电脑」清单
+- **连接状态窗**：双击 `check-status.bat`（→ `status.ps1`）。四态：灰=服务没跑 / 黄=等待平板 / 橙=连上了但 0 帧 / 绿=正常推流，附带 fps + 最后延迟
 - **开源骨架**：GPL-3.0 + `NOTICE.md`（商标声明）+ 新 README（`d04ef86`）
 - **扫码一键绑定**：`pairing.py` + GUI「扫码绑定」+ `penpad://connect` intent（`c8d0724`）。本机验过 HTTP 200/403 与 QR 生成，**未真机扫码**
 - **本地墨迹 InkOverlay 已恢复**（从 HEAD 取回，APK 重建通过），真机效果待验
