@@ -178,11 +178,23 @@ public class InkOverlay extends View {
         drawRing(canvas, w, h);
 
         // 这一帧画过的地方，下一帧要重绘一次才能把过期的墨迹擦掉。
+        //
+        // 但驱动重绘的条件必须是「墨迹还活着」，不能是「这一帧画了东西」：
+        // 光圈是一直在画的（curRect 永远非空），拿 curRect 当条件就变成
+        // 只要笔停在屏上就每帧重绘、永不停止——把 UI 线程和 GPU 拖住，
+        // 解码和上屏跟着掉帧。这个 bug 在 01:53 那版里实打实存在过。
         lastRect.set(curRect);
-        if (!curRect.isEmpty() && !isInEditMode()) {
+        if (hasLiveTrail(now) && !curRect.isEmpty() && !isInEditMode()) {
             postInvalidateOnAnimation(curRect.left, curRect.top,
                     curRect.right, curRect.bottom);
         }
+    }
+
+    /** 最新那个采样点还在淡出窗口内吗——这才是「需要继续重绘」的唯一理由。 */
+    private boolean hasLiveTrail(long now) {
+        if (count < 2) return false;
+        int newest = (head - 1 + MAX_POINTS) % MAX_POINTS;
+        return (now - pt[newest]) <= FADE_MS;
     }
 
     private void drawTrail(Canvas canvas, long now, float w, float h) {
