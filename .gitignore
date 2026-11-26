@@ -69,3 +69,5 @@ __pycache__/
 
 # ---- 临时调试截图 ----
 /_*.png
+pair.png
+_pair_test.png

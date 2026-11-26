@@ -597,6 +597,9 @@ class PenPadApp:
         self.buttons["manual"] = Button(
             self.d, "manual", DESIGN_W - 22 - 92, 676, 92, 24, "说明书 F1",
             self.open_manual, kind="ghost", size=10.5, radius=12)
+        self.buttons["pair"] = Button(
+            self.d, "pair", DESIGN_W - 22 - 184 - 8, 676, 92, 24, "扫码绑定",
+            self.show_pairing, kind="ghost", size=10.5, radius=12)
 
     # ---------------- 状态刷新 ----------------
     def _state(self):
@@ -960,6 +963,66 @@ class PenPadApp:
             self.log_line("说明书已用默认浏览器打开", "dim")
         except Exception as e:
             self.log_line("打开说明书失败：%s" % e, "err")
+
+    def show_pairing(self):
+        """出一个二维码：平板扫一下就直接连上，不依赖 UDP 发现。"""
+        try:
+            import pairing
+        except Exception as e:
+            self.log_line("扫码组件不可用：%s" % e, "err")
+            return
+        token = pairing.read_token(HERE)
+        if not token:
+            self.log_line("先点「开始串流」，配对码生成后再扫码", "warn")
+            return
+        old = getattr(self, "_pair_srv", None)
+        if old is not None:
+            try:
+                old.stop()
+            except Exception:
+                pass
+            self._pair_srv = None
+        try:
+            srv = pairing.PairServer(token).start()
+            url = srv.url()
+            png = pairing.save_png(url, os.path.join(HERE, "pair.png"))
+            mat = pairing.qr_matrix(url)
+        except Exception as e:
+            self.log_line("二维码起不来：%s" % e, "err")
+            return
+        self._pair_srv = srv
+        win = tk.Toplevel(self.root)
+        win.title("扫码绑定")
+        win.configure(bg="#101014")
+        win.resizable(False, False)
+        tk.Label(win, text="用平板/手机的相机扫这个码", bg="#101014",
+                 fg="#e8e8ee", font=("Microsoft YaHei UI", 12)).pack(pady=(18, 8))
+        n = len(mat)
+        px = max(3, 300 // n)
+        cv = tk.Canvas(win, width=n * px, height=n * px, bg="white",
+                       highlightthickness=0)
+        for y, row in enumerate(mat):
+            for x, cell in enumerate(row):
+                if cell:
+                    cv.create_rectangle(x * px, y * px, (x + 1) * px,
+                                        (y + 1) * px, fill="black", width=0)
+        cv.pack(pady=8)
+        tk.Label(win, text="配对码  %s" % token, bg="#101014", fg="#5ad18a",
+                 font=("Consolas", 14, "bold")).pack(pady=(6, 2))
+        tk.Label(win, text="%s:%d" % (srv.host, srv.stream_port),
+                 bg="#101014", fg="#8a8a9a", font=("Consolas", 10)).pack()
+        tk.Label(win, text="PNG：%s" % png, bg="#101014", fg="#5a5a6a",
+                 font=("Microsoft YaHei UI", 9)).pack(pady=(8, 0))
+
+        def _close():
+            try:
+                srv.stop()
+            except Exception:
+                pass
+            self._pair_srv = None
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", _close)
 
     def test_pen(self):
         import ctypes

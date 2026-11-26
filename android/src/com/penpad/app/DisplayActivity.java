@@ -162,6 +162,7 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
 
         setStatus("正在寻找电脑…");
         running = true;
+        applyPairIntent(getIntent());
         startDiscovery();
         streamThread = new Thread(this::connectLoop, "penpad-stream");
         streamThread.start();
@@ -626,38 +627,63 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         });
     }
 
-    /**
-     * 告诉系统「这一层就是按这个帧率刷新的」，别自己降档。
-     *
-     * 平板面板支持 120 / 90 / 60Hz 三档。App 不声明帧率时，SurfaceFlinger
-     * 会按内容猜——100fps 的视频被判成「够不上 120」，很可能落到 90Hz。
-     * 90Hz 一个 vsync 是 11.1ms，而 120Hz 是 8.3ms，每帧白丢 2.8ms，
-     * 再叠加 2~3 层的 buffer 排队就是 8~17ms 的显示延迟。
-     *
-     * FRAME_RATE_COMPATIBILITY_FIXED_SOURCE：内容是固定帧率的视频，
-     * 不要为了省电做帧率调整。API 30 以下没有这个接口，直接跳过。
-     */
-    private void requestDisplayFrameRate(Surface target, int fps) {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
-            return;
-        }
-        try {
-            // 100fps 的内容要 120Hz 才装得下（平板只有 60/90/120 三档）。
-            // 真机上不支持的档位会被 SurfaceFlinger 丢掉，不会报错。
-            float want = Math.min(120f, Math.max(fps, 90f));
-            target.setFrameRate(want,
-                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
-            Log.i(TAG, "setFrameRate " + want);
-        } catch (Throwable e) {
-            Log.w(TAG, "setFrameRate failed: " + e.getMessage());
-        }
-    }
-
     private static float clamp01(float v) {
         return v < 0f ? 0f : (v > 1f ? 1f : v);
     }
 
     // ---------------- 连接与解码 ----------------
+
+    /**
+     * 扫码绑定：penpad://connect?host=1.2.3.4&port=8767&token=ABCD-EFGH
+     *
+     * 拿到地址就直接钉住，跳过 UDP 发现——防火墙拦广播时这是唯一能进去的路。
+     */
+    private void applyPairIntent(Intent it) {
+        if (it == null || it.getData() == null) {
+            return;
+        }
+        android.net.Uri u = it.getData();
+        if (!"penpad".equals(u.getScheme())) {
+            return;
+        }
+        String host = u.getQueryParameter("host");
+        if (host == null || host.isEmpty()) {
+            return;
+        }
+        int port = PORT;
+        try {
+            String ps = u.getQueryParameter("port");
+            if (ps != null && !ps.isEmpty()) {
+                port = Integer.parseInt(ps);
+            }
+        } catch (Exception ignored) { }
+        String token = u.getQueryParameter("token");
+        if (token != null && !token.isEmpty()) {
+            saveToken(token.trim().toUpperCase());
+        }
+        discoveredHost = host;
+        discoveredPort = port;
+        discoveryLocked = true;
+        Log.i(TAG, "paired via QR: " + host + ":" + port);
+        setStatus("已扫码绑定 " + host);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String before = discoveredHost;
+        applyPairIntent(intent);
+        // 换了另一台电脑：掐断现有连接，让循环立刻用新地址重连
+        if (discoveredHost != null && !discoveredHost.equals(before)) {
+            try {
+                Socket s = socket;
+                if (s != null) {
+                    s.close();
+                }
+            } catch (Exception ignored) { }
+        }
+    }
 
     private void connectLoop() {
         while (running) {
@@ -770,7 +796,6 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         Log.i(TAG, "SPS=" + spsLen + " PPS=" + ppsLen);
 
         Surface target = awaitSurface();
-        requestDisplayFrameRate(target, fps);
         freeInputs.clear();
         outbox.clear();
         timelineAnchored = false;   // 新会话的 pts 从 0 重来，时间线要重锚
