@@ -40,8 +40,7 @@ final class TlsClient {
      */
     static SSLSocket wrap(Socket raw, String host, int port) throws IOException {
         try {
-            SSLContext ctx = SSLContext.getInstance("TLS");
-            ctx.init(null, new TrustManager[]{TRUST_ALL}, new SecureRandom());
+            SSLContext ctx = context();
             SSLSocket s = (SSLSocket) ctx.getSocketFactory()
                     .createSocket(raw, host, port, true);
             // 握手的超时：网线拔了/对端不是 TLS 服务端的时候，不能把
@@ -54,6 +53,39 @@ final class TlsClient {
             throw e;
         } catch (Exception e) {
             throw new IOException("TLS 握手失败: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * SSLContext 缓存。
+     *
+     * 第一次 SSLContext.getInstance + init 在 Android 上要几百毫秒（provider
+     * 初始化 + SecureRandom 播种）。放到建连那一刻做，电脑端「等第一个字节」
+     * 的超时就会误判成「这是明文」——实测就是这样掉进明文迁移分支的。
+     * 所以 App 启动时先 warmUp() 一次，建连时直接用。
+     */
+    private static volatile SSLContext CACHED;
+
+    private static SSLContext context() throws Exception {
+        SSLContext ctx = CACHED;
+        if (ctx == null) {
+            synchronized (TlsClient.class) {
+                ctx = CACHED;
+                if (ctx == null) {
+                    ctx = SSLContext.getInstance("TLS");
+                    ctx.init(null, new TrustManager[]{TRUST_ALL}, new SecureRandom());
+                    CACHED = ctx;
+                }
+            }
+        }
+        return ctx;
+    }
+
+    /** App 启动时在后台调一次，把 SSLContext 初始化成本挪到用户看不见的时候。 */
+    static void warmUp() {
+        try {
+            context();
+        } catch (Exception ignored) {
         }
     }
 

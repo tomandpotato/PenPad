@@ -247,6 +247,14 @@ public class DisplayActivity extends Activity implements SurfaceHolder.Callback 
         setStatus(manualHost == null ? "正在寻找电脑…"
                 : "正在连接手动地址 " + manualHost);
         running = true;
+        // P3：提前把 TLS 上下文建好。第一次初始化要几百毫秒，等建连时才做的话
+        // 电脑端「等 TLS 首字节」会超时，把加密连接误判成旧版明文。
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                TlsClient.warmUp();
+            }
+        }, "penpad-tls-warmup").start();
         applyPairIntent(getIntent());
         startDiscovery();
         streamThread = new Thread(this::connectLoop, "penpad-stream");

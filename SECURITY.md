@@ -78,8 +78,9 @@
 | 认证边界收紧 | ✅ | 不再「探测失败 = 全信任」 |
 | 8769 防火墙 | ✅ | P1 已加（`penpad-firewall.ps1`） |
 | **平板端 TLS 客户端** | ✅ 代码完成 | `TlsClient.java` + `openTransport()`；Java↔Python 跨语言测 6 项 |
-| **平板端真机验证** | ⏳ 没有设备 | 只有编译 + 桌面 JVM 对打 |
-| 指纹变化确认弹窗 | ✅ 代码完成 | 默认拒绝；长按「IP」清信任 |
+| **平板端真机验证** | ✅ **2026-11-20 04:37 真机通过** | 红米 25099RP13C（Android 16）：TLS1.3 握手 20ms，指纹与 PC 逐字节一致，`[tls] 加密通道就绪` |
+| 指纹变化确认弹窗 | ✅ 真机截图确认 | 换证书后弹「电脑的证书变了」，两个指纹并列；点「不连」→ 状态栏显示拒绝提示、**没有降级明文** |
+| 配对码在加密通道里传 | ✅ 真机 | WiFi 侧连上后走 `[auth]` 要求配对码，全程在 TLS 内 |
 | 安装包带 `cryptography` | ✅ exe 已重打（44MB，含 `_rust.pyd`） | `PenPad.spec` hiddenimports |
 | 安装包带新 APK | ⏳ 还没重打 Inno 包 | APK versionCode 7 已就绪 |
 | 配对码存储 | 明文 SharedPreferences | 可接受（见下） |
@@ -120,7 +121,18 @@
 python test_tls_stream.py    # 证书、握手、指纹、四分支策略、吞吐（22 项）
 python test_tls_gate.py      # 真实的 Server._gate_connection 四条路径（7 项）
 python test_android_tls.py   # 平板端 TlsClient（Java）对真 TLS 服务端（6 项）
+python test_device_tls.py    # 真机：TlsClient 编成 dex，用 app_process 跑（6 项）
 ```
+
+最后一个不需要装 APK：把 `TlsClient` 打成 dex 推到 `/data/local/tmp`，
+用 `app_process` 在设备自己的 ART 上跑，走 adb reverse 连本机的 TLS 服务端。
+它验的是「这台机器的 javax.net.ssl 和 PC 的 OpenSSL 握得起来、指纹一致」——
+桌面 JVM 证明不了这件事。
+
+**真机测试时发现并修掉的一个真 bug**：Android 第一次建 `SSLContext` 要几百
+毫秒（provider 初始化 + SecureRandom 播种），而电脑端「等 TLS 首字节」当时
+只等 0.5 秒——冷启动第一次连接会被误判成「旧版明文」，加密连接直接掉回
+明文。修法两条：App 启动时后台预热 `SSLContext`，电脑端探测窗口放到 2 秒。
 
 三个都不需要平板、不需要开串流，几秒钟跑完。第三个用的是普通 JDK——
 `TlsClient` 只依赖 `java.*` / `javax.net.ssl`，所以能在桌面上和 PC 端

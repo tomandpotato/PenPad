@@ -876,10 +876,11 @@ class Server:
         #     · 其他来源     → 拒绝，回一行 "PENTLS" 让新版 App 提示升级
         first = b""
         try:
-            # 500ms 足够：TLS 的 ClientHello 在 TCP 建连后立刻就到（局域网
-            # 几毫秒）。旧版平板什么都不发，只能等超时——这个值就是它每次
-            # 连接要多等的时长，别设大了。
-            conn.settimeout(0.5)
+            # 2 秒：TLS 的 ClientHello 本该在 TCP 建连后立刻到（局域网几毫秒），
+            # 但 Android 第一次建 SSLContext 要几百毫秒，冷启动时实测超过
+            # 0.5 秒——那一下会被误判成「旧版明文」，加密连接直接掉回明文。
+            # 旧版平板什么都不发，只能等满这个超时，所以也不能随手放大。
+            conn.settimeout(2.0)
             first = conn.recv(1, socket.MSG_PEEK)
         except Exception:
             first = b""

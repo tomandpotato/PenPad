@@ -60,6 +60,8 @@ __pycache__/
 /android/build/
 # test_android_tls.py 在桌面上编译 TlsClient 用的输出目录
 /android/build-tls-test/
+# test_device_tls.py 给真机打的 dex 输出目录
+/android/build-device-test/
 /android/classes/
 /android/classes2/
 /android/dexout/
