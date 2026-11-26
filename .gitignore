@@ -97,6 +97,10 @@ _pair_test.png
 # 一次性调试探针（_ 前缀：抓帧、截图、时钟、临时验证）
 /_*
 
+# Release 产物：本地打包、只发到 Releases 页，不进仓库
+/PenPad-*.zip
+/PenPad-*.apk
+
 # 编辑器 / 调试过程备份
 *.bak
 *.bak-*
