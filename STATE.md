@@ -60,7 +60,7 @@
 
 1. **相机定标测一次真延迟** —— 脚本已就位，需要人拍 240fps 视频。**先做这个，否则后面所有优化都是盲调。**
 2. **NVIDIA Fast Sync** —— 0 行代码，可能一帧（120Hz 下 ~8ms）。
-3. **抓屏帧率 100 → 120** —— 一行常量（`FPS=100`，`penpad_h264.py:33`），约 1.5ms。
+3. ~~抓屏帧率 100 → 120~~ —— **暂不做，且已与代码注释冲突**：`penpad_h264.py:29-33` 注释写明平板硬解 `c2.qti.avc.decoder` 上限约 112fps，120 会积压、要丢帧压回。要动先复测解码上限。
 4. **`iter_aus` 的 AUD 等待** —— 固定 +10~11.4ms，砍它要改两端协议（块长度 + 直喂 MediaCodec）。
 5. **`InkOverlay` 光圈 → 本地墨迹** —— 不砍延迟，但「飘」的体感立刻消失。纯 Java，最安全。
 6. **副屏自动建/删** —— 驱动 DLL 里有 `\\.\pipe\MTTVirtualDisplayPipe`，脚本已下到 `vdd-setup/scripts/`。
@@ -76,10 +76,14 @@ dist_v3/       27M   ← 现在应该用这个（switch_v3.bat 指向它）
 versions/      v1.0-h264-hw / v1.1-60fps / v1.2-pre-slim-223MB
 ```
 
-四个 dist + 三个手工版本目录，**没有 git**。
-每次「回滚」都是拷文件，每次「备份」都是再拷一份 —— 这就是不同会话互相踩的原因。
-建议（未执行）：`git init` + `.gitignore` 排掉 `dist*/`、`versions/`、`*.png`、`*.yuv`、`ffmpeg-lgpl*`，
-只跟踪源码与文档，然后打 tag `v1.3`。
+四个 dist + 三个手工版本目录，曾经**没有 git**。
+
+**2026-11-18 01:40 已入库**：`git init` 完成，首个提交 `6444dcf`，tag `v1.3`。
+125 个文件 / 2.8MB，只跟源码与文档。
+`.gitignore` 排掉：`dist*` `versions` `build*` `tools` `vendor` `ffmpeg-lgpl` `psm/release`
+所有图片/视频/`*.yuv`/`*.h264`、日志、`token.txt`、证书、APK。
+
+> 规矩：以后改完先 `git status` 看一眼再提交。要回滚用 `git checkout <文件>`，别再拷目录。
 
 ## 六、文档分工（谁管什么，别再重复写）
 
@@ -90,5 +94,6 @@ versions/      v1.0-h264-hw / v1.1-60fps / v1.2-pre-slim-223MB
 | [NEXT.md](NEXT.md) | 待办与踩坑记录（历史最全） | 长，按日期读 |
 | [LATENCY.md](LATENCY.md) | 延迟逐段拆解 + 优化菜单 | 抬头「34~46ms」是逐段估算，不是实测 |
 | [latency/README.md](latency/README.md) | 延迟怎么验（四层方案） | 真数靠这个 |
+| [latency/QUICKSTART.md](latency/QUICKSTART.md) | **十分钟照做，相机定标出真数** | 起床先看这个 |
 | [SECOND-SCREEN.md](SECOND-SCREEN.md) | 副屏（VDD）全套 | 已验收 |
 | [STYLUS-RESEARCH.md](STYLUS-RESEARCH.md) | 笔输入调研 + n 字根因 | 动笔之前先看 |
