@@ -220,6 +220,7 @@ from pen_injector import PenInjector  # noqa: E402
 import psm_bridge  # noqa: E402
 import discovery  # noqa: E402
 import encoder  # noqa: E402
+import tls_stream  # noqa: E402  （P3：传输加密）
 
 
 # ============================================================
@@ -744,25 +745,83 @@ class Server:
         # 正被限速——这是好事，说明限速在工作，不是病。
         self.pace_ms = 0.0
         self.token = load_token()
+        # RNDIS 网段是「现在」的状态：服务先起、后插线是常态，所以不能
+        # 只在启动时查一次（那时网卡还不存在），要在连接进来时按需刷新。
         self.trusted = rndis_subnets()
+        self._trusted_ts = time.time()
         if self.trusted:
             print("[auth] USB 直连网段 %s，这些来源免配对码"
                   % ", ".join(sorted(self.trusted)), flush=True)
         else:
-            print("[auth] 没查到 RNDIS 网段，暂不设防（全部信任）", flush=True)
+            print("[auth] 暂时没查到 RNDIS 网段（还没插线？连接时会再查）",
+                  flush=True)
+        # ---- P3：传输加密 ----
+        self.tls_ctx = None
+        self.tls_fp = None
+        if os.environ.get("PENPAD_TLS", "1") not in ("0", "off", "false"):
+            try:
+                self.tls_ctx = tls_stream.server_context()
+                self.tls_fp = tls_stream.describe_for_gui()
+                print("[tls] 已启用。证书指纹（平板第一次连接会记住）：",
+                      flush=True)
+                print("[tls]   %s" % self.tls_fp, flush=True)
+            except Exception as e:
+                # 不能静默降级：没有加密就只让 USB 直连明文进来，
+                # 并且把原因说清楚。
+                print("[tls] 没法启用（%s）。WiFi 连接会被拒绝，只放行 USB 直连"
+                      % e, flush=True)
+        else:
+            print("[tls] 被 PENPAD_TLS=0 关掉了（仅调试用）", flush=True)
         print("[auth] WiFi 连接用的配对码：%s" % self.token, flush=True)
+
+    def _refresh_trusted(self):
+        """按需刷新 RNDIS 网段（10 秒缓存）。
+
+        启动时线还没插上、网卡还不存在，是常态。只查一次会把 USB 直连
+        误判成「不明来源」——那正好是 P3 想收紧的那一刀，不能误伤。
+        PowerShell 查网卡大约 1 秒，所以只能在「真的需要判断」时查，
+        而且 10 秒内复用结果。
+        """
+        now = time.time()
+        if self.trusted and now - self._trusted_ts < 10.0:
+            return
+        subs = rndis_subnets()
+        self._trusted_ts = now
+        if subs != self.trusted:
+            self.trusted = subs
+            if subs:
+                print("[auth] USB 直连网段 %s" % ", ".join(sorted(subs)), flush=True)
+            else:
+                print("[auth] 没查到 RNDIS 网段（未插线？）", flush=True)
 
     def _is_trusted(self, peer):
         """USB 共享网络来的连接免认证——那是根物理线，不是网络。
 
         回环地址也算：adb reverse 把平板流量转发到 127.0.0.1，物理上
         走的还是那根 USB 线，只是 TCP 层面看不出来。
+
+        P3 收紧了原来「查不到网段就全信任」的退路：查不到 = 不知道对方
+        是不是那根线，就按网络处理（要配对码）。代价是极端情况下 USB
+        用户被多问一次配对码；收益是 WiFi 上不会因为网卡探测失败就敞开。
         """
         if peer in ("127.0.0.1", "::1", "localhost"):
             return True
+        self._refresh_trusted()
         if not self.trusted:
-            return True     # 查不到就降级成不设防，别把正常用户挡外面
+            return False
         return any(peer.startswith(p) for p in self.trusted)
+
+    def _plaintext_allowed(self, peer):
+        """只有物理 USB 直连才允许明文。
+
+        这是迁移期的口子：老大那台平板还装着明文版 APK，插着线时它
+        什么都不发就直接等电脑开口。放行它的同时，WiFi 上的明文一律拒绝。
+        网段查不到时按「不是 USB」处理。
+        """
+        if peer in ("127.0.0.1", "::1", "localhost"):
+            return True
+        self._refresh_trusted()
+        return bool(self.trusted) and any(peer.startswith(p) for p in self.trusted)
 
     def _authorize(self, conn, peer):
         if self._is_trusted(peer):
@@ -803,7 +862,81 @@ class Server:
             threading.Thread(target=self._handle, args=(conn, addr),
                              daemon=True).start()
 
+    def _gate_connection(self, conn, peer):
+        """P3 的入口闸门：决定一条连接走加密、明文还是直接拒绝。
+
+        返回包装后的 socket；拒绝时返回 None（连接已被关掉）。
+        抽成单独方法的理由很实际：这段逻辑不碰推流、不碰注入，可以端着
+        一个假 Server 在桌面上把四条分支各测一遍（见 test_tls_gate.py）。
+        """
+        # 只看第一个字节（MSG_PEEK，不消费）：
+        #   0x16 = TLS ClientHello → 走 TLS
+        #   其他 / 超时 = 旧版平板（它什么都不先发，等电脑开口）
+        #     · 来自 USB 直连 → 放行明文（迁移期）
+        #     · 其他来源     → 拒绝，回一行 "PENTLS" 让新版 App 提示升级
+        first = b""
+        try:
+            conn.settimeout(2.0)
+            first = conn.recv(1, socket.MSG_PEEK)
+        except Exception:
+            first = b""
+        finally:
+            try:
+                conn.settimeout(None)
+            except Exception:
+                pass
+
+        action = tls_stream.classify_connection(
+            first, self._plaintext_allowed(peer))
+        if action == "reject":
+            print("[tls] 拒绝 %s 的明文连接（不是 USB 直连，必须加密）"
+                  % (peer,), flush=True)
+            try:
+                conn.sendall(b"PENTLS\n")
+            except Exception:
+                pass
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+
+        if action == "tls":
+            if self.tls_ctx is None:
+                print("[tls] 收到 TLS 握手但没有可用证书，拒绝 %s"
+                      % (peer,), flush=True)
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                return
+            try:
+                conn.settimeout(10.0)
+                conn = self.tls_ctx.wrap_socket(conn, server_side=True)
+                print("[tls] 加密通道就绪 %s" % (peer,), flush=True)
+            except Exception as e:
+                print("[tls] 握手失败 %s：%s" % (peer, e), flush=True)
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                return
+            finally:
+                try:
+                    conn.settimeout(None)
+                except Exception:
+                    pass
+        elif self.tls_ctx is not None:
+            print("[tls] 迁移期：%s 是 USB 直连，本次走明文（建议升级平板 App）"
+                  % (peer,), flush=True)
+
+        return conn
+
     def _handle(self, conn, addr):
+        conn = self._gate_connection(conn, addr[0])
+        if conn is None:
+            return
+
         # 先过认证，通过了才算一个真客户端。
         # 注意顺序：认证失败不 attach_client，否则计数和推流都会被污染。
         if not self._authorize(conn, addr[0]):

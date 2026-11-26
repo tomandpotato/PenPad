@@ -25,9 +25,13 @@ a = Analysis(
     # pen_injector 拿笔注入了，包体因此从 78MB 掉回 27MB。
     hiddenimports=[
         'penpad_h264', 'discovery', 'encoder', 'psm_bridge', 'pairing',
-        'pen_injector',
+        'pen_injector', 'tls_stream',
         'version', 'update_check',
         'segno',
+        # P3 传输加密：证书生成要 cryptography（自签 EC P-256），
+        # 它的 Rust 扩展又依赖 cffi 的 _cffi_backend。两个都得显式声明，
+        # 否则打出来的 exe 会在「第一次生成证书」时才报 ModuleNotFoundError。
+        'cryptography', 'cffi',
     ],
     hookspath=[],
     hooksconfig={},
