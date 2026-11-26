@@ -26,6 +26,7 @@ a = Analysis(
     hiddenimports=[
         'penpad_h264', 'discovery', 'encoder', 'psm_bridge', 'pairing',
         'pen_injector',
+        'version', 'update_check',
         'segno',
     ],
     hookspath=[],

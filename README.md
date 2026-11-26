@@ -3,8 +3,9 @@
 Windows 主机 + 安卓平板，**一根 USB 线**：画面走 H.264，笔的压感 / 倾斜 / 橡皮回传到 PC，
 变成真正的 Windows 笔事件（支持 Windows Ink 与 Wintab，CSP / SAI / PS 都能用）。
 
-> **当前状态：alpha（内部可用，不适合直接发给普通用户）。**
-> 能画、能连、能做副屏，但安装还需要一点动手能力。诚实的差距见下面「已知限制」。
+> **当前状态：alpha+（有安装包了，但仍不是给普通用户的双击即用版）。**
+> 能画、能连、能做副屏；安装包会装程序、带 APK、配防火墙、做首次检查。
+> 还差：非高通机型的解码兜底、一键体检页、代码签名。诚实的差距见下面「已知限制」。
 
 ## 它和别的方案有什么不同
 
@@ -27,12 +28,24 @@ PC: ddagrab(DXGI) → NVENC/AMF/QSV → H.264 Annex-B → TCP 8767
 
 ## 快速开始
 
-1. **平板装 APK**：见 [Releases](../../releases)（侧载，需允许未知来源）
-2. **PC 跑 PenPad**：双击 `PenPad.exe`
+1. **装 PC 端**：跑 `PenPad-Setup-x.y.z.exe`（安装包自带平板 APK）
+2. **装平板 App**：把安装目录里 `android\PenPad.apk` 传到平板装上
+   （或者电脑上有 adb 时，在「首次设置引导」里按 a 一键装）
 3. **用 USB 线连平板**：平板上打开「USB 共享网络」，再打开 PenPad App
 4. **要当副屏**（可选）：先装 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)
 
+> 平板上装过以前测试版的，先卸载再装。旧包是 debug 签名，新包是正式签名，
+> 不能覆盖升级（见 [android/SIGNING.md](android/SIGNING.md)）。
+
+安装包怎么构建、装到哪里、卸载清什么，见 [installer/README.md](installer/README.md)。
 完整步骤见 [docs/manual.html](docs/manual.html)。
+
+## 版本与更新
+
+- 版本号唯一来源是 [version.py](version.py)，界面底部显示 `v1.4.0`。
+- 「检查更新」按钮会读 `UPDATE_FEED_URL` 指向的 JSON（示例见
+  [docs/update-feed.example.json](docs/update-feed.example.json)）。**默认留空 = 完全不联网。**
+- 只提示「有新版本 + 打开下载页」，不做静默自我替换。
 
 ## 已知限制（别看漏）
 

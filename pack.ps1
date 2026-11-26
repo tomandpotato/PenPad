@@ -1,4 +1,4 @@
-# PenPad 打包脚本
+﻿# PenPad 打包脚本
 #
 # 干两件事：
 #   1. PyInstaller 按 PenPad.spec 打出目录版 dist\PenPad

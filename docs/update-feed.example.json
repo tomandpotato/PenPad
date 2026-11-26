@@ -1,0 +1,10 @@
+{
+  "_comment": "PenPad 更新源示例。放到任意静态托管（GitHub Releases / 对象存储 / 自己的服务器），把 URL 填进 version.py 的 UPDATE_FEED_URL。",
+  "version": "1.5.0",
+  "url": "https://example.com/penpad/PenPad-Setup-1.5.0.exe",
+  "notes": "修了高刷新率下的画面撕裂；平板 APK 也建议同步更新。",
+  "android": {
+    "versionCode": 5,
+    "versionName": "1.0.3"
+  }
+}

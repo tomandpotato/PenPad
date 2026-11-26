@@ -25,6 +25,11 @@
 - **解码兜底（2026-11-19 20:28）**：APK 不再写死 `c2.qti.avc.decoder`，改为扫 `MediaCodecList` 挑厂商硬解（高通 `c2.qti`、麒麟 `OMX.hisi` 等），软件只做兜底。顺带发现 `KEY_LOW_LATENCY` 会让麒麟 OMX 解码器 configure 直接失败（0x80001001），已改成只对 `c2.qti` / `c2.android` 设置
 - **新设备兼容性实测（华为 nova 7 Pro / JER-AN10 / 麒麟 985 / Android 12）**：硬解 `OMX.hisi.video.decoder.avc` 可用，1080p@60 稳定 60fps、队列 0~1 帧，端到端内部指标 `[lat]` 中位 **23.9ms**（p95 38.3ms）；屏幕只有 60Hz，跑 100fps 没意义；无手写笔（`PEN_ONLY` 自动退回手指）。APK versionCode 3
 - **移动端内核级调研**（[MOBILE-LATENCY-KERNEL.md](MOBILE-LATENCY-KERNEL.md)）：解码线程已 `nice=-19`、合成已 `HWC DEVICE` 直出，**内核级没有余量**；真正没做的是 App 从没调 `surface.setFrameRate()`，系统 `DynFPS` + 内容检测可能把面板降到 90/60/30。不用 root，改一行
+- **P1 收口（2026-11-19 晚）**：三件事，PC 证书按老大的意思跳过
+  - **APK 正式签名**：`android/release.keystore`（RSA 4096，`OU=Release`，SHA-256 `6209b6a5…e6be520`），口令在本机 `android/keystore.properties`，两个都被 gitignore。`build.ps1` 检测到口令文件就自动走 release 签名，`-Debug` 可强制旧行为；每次构建顺手同步 `version.py` 的 APK 版本号。**平板上旧的 debug 签名版必须先卸载**，覆盖装会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`
+  - **安装包**：`installer/`（Inno Setup 7）。用户级装到 `%LOCALAPPDATA%\Programs\PenPad`，带 APK、放行 8767/8768/8769、可选开机自启、`first-run.ps1` 五项检查。`dist-installer/PenPad-Setup-1.4.0.exe` 编译通过（11.6MB，SHA-256 `BF1608EE…238A191E`）；本会话沙箱写不了 AppData/注册表，完整安装流程要在真实桌面验一次
+  - **版本检查**：`version.py`（唯一版本源）+ `update_check.py`；界面底部显示版本、新增「检查更新」按钮，有新版变黄不弹窗。默认 `UPDATE_FEED_URL` 为空 = 不联网，只提示 + 打开下载页，不做静默自替换
+  - **没做**：PC 代码签名（证书要钱，SmartScreen 仍会弹「未知发布者」）；静默自动更新
 
 ---
 

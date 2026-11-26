@@ -36,6 +36,16 @@ FROZEN = getattr(sys, "frozen", False)
 
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+
+try:
+    import version as app_version
+except Exception:                    # 极端情况下也别让界面起不来
+    class _V:                        # 只给界面读版本号用
+        VERSION = "dev"
+        ANDROID_VERSION_NAME = "?"
+        ANDROID_VERSION_CODE = 0
+    app_version = _V()
+import update_check
 try:
     import displays
 except Exception as _e:
@@ -414,6 +424,8 @@ class PenPadApp:
         # 一出现就被 Windows 判成「未响应」。
         self.root.after(250, self._check_device_bg)
         self.root.after(500, self._port_check_bg)
+        # 4 秒后再查更新：先把窗口和主要状态画出来，不让网络拖慢启动
+        self.root.after(4000, self._auto_update_check)
 
 
     # ---------------- 后台任务 ----------------
@@ -593,13 +605,22 @@ class PenPadApp:
         self._sync_filter_buttons()
 
     def _draw_footer(self):
-        self.it["footer"] = self.d.text(22, 690, "8767 · 等平板来连", 10.5, FAINT)
+        self.it["footer"] = self.d.text(
+            22, 690, "v%s · 8767 · 等平板来连" % app_version.VERSION,
+            10.5, FAINT)
+        x = DESIGN_W - 22
         self.buttons["manual"] = Button(
-            self.d, "manual", DESIGN_W - 22 - 92, 676, 92, 24, "说明书 F1",
+            self.d, "manual", x - 92, 676, 92, 24, "说明书 F1",
             self.open_manual, kind="ghost", size=10.5, radius=12)
+        x -= 92 + 8
         self.buttons["pair"] = Button(
-            self.d, "pair", DESIGN_W - 22 - 184 - 8, 676, 92, 24, "扫码绑定",
+            self.d, "pair", x - 92, 676, 92, 24, "扫码绑定",
             self.show_pairing, kind="ghost", size=10.5, radius=12)
+        x -= 92 + 8
+        # 有更新时这个按钮会变成醒目的黄，不弹窗打断
+        self.buttons["update"] = Button(
+            self.d, "update", x - 100, 676, 100, 24, "检查更新",
+            self.check_updates, kind="ghost", size=10.5, radius=12)
 
     # ---------------- 状态刷新 ----------------
     def _state(self):
@@ -674,7 +695,7 @@ class PenPadApp:
 
         self._sync_extra()
 
-        parts = ["8767"]
+        parts = ["v%s" % app_version.VERSION, "8767"]
         if self.mon_desc:
             parts.append(self.mon_desc)
         if self.adb:
@@ -963,6 +984,97 @@ class PenPadApp:
             self.log_line("说明书已用默认浏览器打开", "dim")
         except Exception as e:
             self.log_line("打开说明书失败：%s" % e, "err")
+
+    # ---------------- 版本 / 更新 ----------------
+    def _update_idle(self):
+        b = self.buttons.get("update")
+        if b is not None:
+            b.set(label="检查更新", kind="ghost", enabled=True,
+                  cmd=self.check_updates)
+
+    def _auto_update_check(self):
+        """启动后后台查一次。没配更新源就完全不联网。"""
+        if not update_check.feed_url():
+            return
+        self.check_updates(manual=False)
+
+    def check_updates(self, manual=True):
+        """查有没有新版本。
+
+        manual=False 是启动时的自动检查：失败不打扰用户，只在日志里留一行。
+        手动点的时候才弹提示——「我点了没反应」比「弹太多了」更难解释。
+        """
+        feed = update_check.feed_url()
+        if not feed:
+            if manual:
+                messagebox.showinfo(
+                    "还没有更新源",
+                    "这个版本没有配置更新检查地址。\n\n"
+                    "维护者在 version.py 里填好 UPDATE_FEED_URL 之后，\n"
+                    "这里就能查有没有新版本。\n\n"
+                    "当前版本：v%s" % app_version.VERSION,
+                    parent=self.root)
+            return
+        b = self.buttons.get("update")
+        if b is not None:
+            b.set(label="检查中…", enabled=False)
+        if manual:
+            self.log_line("检查更新中…", "dim")
+
+        def done(result):
+            # 工作线程里不能碰 Tk，转回主线程
+            self._post(self._on_update_checked, result, manual)
+
+        update_check.check_async(feed, done)
+
+    def _on_update_checked(self, result, manual):
+        b = self.buttons.get("update")
+        if result is None:
+            if b is not None:
+                b.set(label="检查更新", enabled=True, cmd=self.check_updates)
+            if manual:
+                self.log_line("检查更新失败：没网或更新源不可用（不影响使用）",
+                              "warn")
+            return
+
+        if not result.get("has_update"):
+            if b is not None:
+                b.set(label="已是最新", enabled=True, cmd=self.check_updates)
+            if manual:
+                self.log_line("当前 v%s 已是最新" % result["current"], "ok")
+            else:
+                self.log_line("版本检查：v%s 已是最新" % result["current"],
+                              "dim")
+            self.root.after(6000, self._update_idle)
+            return
+
+        latest = result["latest"]
+        self.log_line("发现新版本 v%s（当前 v%s）"
+                      % (latest, result["current"]), "ok")
+        if result.get("notes"):
+            self.log_line("  " + str(result["notes"]).replace("\n", " "), "dim")
+        if b is not None:
+            b.set(label="有新版 v%s" % latest, kind="warn", enabled=True,
+                  cmd=lambda: self._open_update(result))
+        if manual:
+            self._open_update(result)
+
+    def _open_update(self, result):
+        url = (result or {}).get("url") or ""
+        if not url:
+            messagebox.showinfo(
+                "有新版本",
+                "线上版本 v%s，当前 v%s。\n\n"
+                "更新源没给下载地址，去发布页看看。"
+                % (result.get("latest"), result.get("current")),
+                parent=self.root)
+            return
+        import webbrowser
+        try:
+            webbrowser.open(url)
+            self.log_line("已打开下载页：%s" % url, "dim")
+        except Exception as e:
+            self.log_line("打开下载页失败：%s（地址：%s）" % (e, url), "warn")
 
     def show_pairing(self):
         """出一个二维码：平板扫一下就直接连上，不依赖 UDP 发现。"""

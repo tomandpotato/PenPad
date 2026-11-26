@@ -7,6 +7,7 @@
 /dist_new/
 /dist_v3/
 /versions/
+/dist-installer/
 /build/
 /build_debug/
 /build_new/
@@ -51,6 +52,9 @@ __pycache__/
 *.p12
 *.keystore
 *.jks
+# 签名口令（storePassword / keyPassword）—— 只存本机，丢了就没法再覆盖升级
+/keystore.properties
+/android/keystore.properties
 
 # ---- 安卓编译产物（源码在 android/src、android/res、android/jni 里）----
 /android/build/

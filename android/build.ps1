@@ -1,9 +1,10 @@
-# PenPad APK 构建（不依赖 Gradle）
+﻿# PenPad APK 构建（不依赖 Gradle）
 # 依赖：JDK 17 + Android SDK(build-tools 35.0.0, platforms/android-35)
 # 用法：pwsh -File build.ps1          每次构建自动 versionCode +1
 #      pwsh -File build.ps1 -NoBump     保持当前 versionCode（调参时用）
+#      pwsh -File build.ps1 -Debug      强制 debug 签名（自用；有 keystore.properties 时默认 release）
 
-param([switch]$NoBump)
+param([switch]$NoBump, [switch]$Debug)
 
 $ErrorActionPreference = 'Stop'
 
@@ -46,6 +47,20 @@ if (-not $NoBump) {
     $mf2 = $mf.Replace($m.Value, ('android:versionCode="' + $newCode + '"'))
     [System.IO.File]::WriteAllText($manifestPath, $mf2, (New-Object System.Text.UTF8Encoding($false)))
     Write-Host ("      versionCode " + $oldCode + " -> " + $newCode + "（连同 AndroidManifest.xml 一起提交）")
+
+    # 同步 version.py 里的「配套 APK 版本」——PC 端和安装包都靠它知道
+    # 现在该配哪一版 App。两个文件一起提交。
+    $verPy = Join-Path (Split-Path -Parent $here) 'version.py'
+    if (Test-Path $verPy) {
+        $vt = [System.IO.File]::ReadAllText($verPy)
+        $vn = [regex]::Match($mf2, 'android:versionName="([^"]+)"')
+        $vt2 = [regex]::Replace($vt, 'ANDROID_VERSION_CODE\s*=\s*\d+', ('ANDROID_VERSION_CODE = ' + $newCode))
+        if ($vn.Success) {
+            $vt2 = [regex]::Replace($vt2, 'ANDROID_VERSION_NAME\s*=\s*"[^"]*"', ('ANDROID_VERSION_NAME = "' + $vn.Groups[1].Value + '"'))
+        }
+        [System.IO.File]::WriteAllText($verPy, $vt2, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host "      已同步 version.py 的 APK 版本号"
+    }
 } else {
     Write-Host '      -NoBump：保持现有 versionCode'
 }
@@ -103,19 +118,55 @@ print('dex + so added')
 if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
 
 Write-Host '[7/7] 签名' -ForegroundColor Cyan
-if (-not (Test-Path 'debug.keystore')) {
-    & "$JDK\bin\keytool.exe" -genkeypair -v `
-        -keystore debug.keystore -alias penpad -storepass penpad123 -keypass penpad123 `
-        -keyalg RSA -keysize 2048 -validity 10000 `
-        -dname "CN=PenPad, OU=Dev, O=PenPad, L=NA, ST=NA, C=CN" 2>&1 | Out-Null
+# 出货必须用 release.keystore（口令在同目录的 keystore.properties，已 gitignore）。
+# 没有 keystore.properties 才退回 debug 签名——debug 签的包不能发给用户：
+#   · 换 release 后无法覆盖升级，只能卸载重装
+#   · debug 密钥口令公开，任何人都能签一个「PenPad 更新」装上去
+$propsPath = Join-Path $here 'keystore.properties'
+$useRelease = (-not $Debug) -and (Test-Path $propsPath)
+$ksFile = 'debug.keystore'
+$ksPass = 'penpad123'
+$keyPass = 'penpad123'
+$keyAlias = 'penpad'
+
+if ($useRelease) {
+    $props = @{}
+    foreach ($line in Get-Content $propsPath -Encoding UTF8) {
+        if ($line -match '^\s*([^#=][^=]*?)\s*=\s*(.*?)\s*$') { $props[$matches[1]] = $matches[2] }
+    }
+    $ksFile = Join-Path $here $props['storeFile']
+    $ksPass = $props['storePassword']
+    $keyPass = $props['keyPassword']
+    if ($props['keyAlias']) { $keyAlias = $props['keyAlias'] }
+    if (-not (Test-Path $ksFile)) { throw "keystore.properties 指向的 keystore 不存在: $ksFile" }
+    if (-not $ksPass) { throw 'keystore.properties 缺少 storePassword' }
+    if (-not $keyPass) { $keyPass = $ksPass }
+    Write-Host "      release 签名：$ksFile (alias $keyAlias)" -ForegroundColor Green
+} else {
+    if ($Debug) {
+        Write-Host '      -Debug：强制 debug 签名' -ForegroundColor Yellow
+    } else {
+        Write-Host '      没有 keystore.properties → 退回 debug 签名（只能自用，不能出货）' -ForegroundColor Yellow
+    }
+    if (-not (Test-Path $ksFile)) {
+        & "$JDK\bin\keytool.exe" -genkeypair -v `
+            -keystore $ksFile -alias $keyAlias -storepass $ksPass -keypass $keyPass `
+            -keyalg RSA -keysize 2048 -validity 10000 `
+            -dname "CN=PenPad, OU=Dev, O=PenPad, L=NA, ST=NA, C=CN" 2>&1 | Out-Null
+    }
 }
+
 & "$BT\apksigner.bat" sign `
-    --ks debug.keystore --ks-pass pass:penpad123 --key-pass pass:penpad123 `
+    --ks $ksFile --ks-pass "pass:$ksPass" --key-pass "pass:$keyPass" `
     --out PenPad.apk build\aligned.apk
 if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
 
 & "$BT\apksigner.bat" verify --print-certs PenPad.apk | Select-Object -First 4
 & "$BT\aapt2.exe" dump badging PenPad.apk | Select-String 'versionCode' | Select-Object -First 1
+
+if (-not $useRelease) {
+    Write-Host '注意：这是 debug 签名的包，不能当出货版发布。' -ForegroundColor Yellow
+}
 
 $size = [math]::Round((Get-Item 'PenPad.apk').Length / 1KB, 1)
 Write-Host ""
